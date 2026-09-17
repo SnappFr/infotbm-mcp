@@ -1,0 +1,296 @@
+"""Turn what a person wrote into the stops and modes the sources need.
+
+This module exists because of a mismatch nobody warns you about: a passenger
+says "Quinconces", but the TBM feed has eleven stops by that name, spread over
+several parent stations, and SIRI only answers for individual platforms, never
+for a parent station. Asking about a single platform therefore shows a
+fraction of the traffic, and picking the wrong one shows none of what was
+asked for.
+
+So a name resolves to a *group* of platforms, ranked by how much service they
+actually see, and the tools query the group.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from sqlalchemy import Engine, func, select
+
+from .db import schema
+from .models import ROUTE_TYPE_TO_MODE, Stop, TransportMode
+
+# Querying more platforms costs one SIRI request each, in parallel. Six covers
+# even a large interchange like Quinconces without turning one question into a
+# burst of requests.
+DEFAULT_GROUP_SIZE = 6
+
+
+@dataclass(frozen=True)
+class StopGroup:
+    """A set of platforms a passenger would think of as one stop.
+
+    Attributes
+    ----------
+    name : str
+        Display name shared by the platforms, for example ``"Quinconces"``.
+    stops : list of Stop
+        Platforms, most-served first.
+    """
+
+    name: str
+    stops: list[Stop]
+
+    @property
+    def ids(self) -> list[str]:
+        """Return the platform identifiers.
+
+        Returns
+        -------
+        list of str
+            GTFS stop_id of each platform in the group.
+        """
+        return [stop.id for stop in self.stops]
+
+    @property
+    def primary(self) -> Stop:
+        """Return the busiest platform of the group.
+
+        Returns
+        -------
+        Stop
+            The first platform, which is the most-served one.
+        """
+        return self.stops[0]
+
+
+def _row_to_stop(row) -> Stop:
+    """Build a :class:`Stop` from a database row.
+
+    Parameters
+    ----------
+    row : sqlalchemy.Row
+        Row carrying the stop columns.
+
+    Returns
+    -------
+    Stop
+        The corresponding model.
+    """
+    return Stop(
+        id=row.stop_id,
+        name=row.stop_name,
+        code=getattr(row, "stop_code", None),
+        lat=row.stop_lat,
+        lon=row.stop_lon,
+        is_station=bool(row.location_type),
+        parent_station=row.parent_station,
+    )
+
+
+def _served_platforms(engine: Engine, *, name: str | None = None, ids: list[str] | None = None,
+                      limit: int = DEFAULT_GROUP_SIZE) -> list[Stop]:
+    """List platforms that actually see service, most-served first.
+
+    Parameters
+    ----------
+    engine : Engine
+        Database holding the imported GTFS cache.
+    name : str, optional
+        Exact stop name to match, case-insensitively.
+    ids : list of str, optional
+        Explicit platform identifiers to rank.
+    limit : int
+        Maximum number of platforms returned.
+
+    Returns
+    -------
+    list of Stop
+        Platforms ordered by number of scheduled calls, descending. Platforms
+        with no service at all are dropped: a stop nothing serves is never the
+        answer to "when is the next departure".
+    """
+    served = func.count(schema.stop_times.c.trip_id).label("calls")
+    query = (
+        select(
+            schema.stops.c.stop_id,
+            schema.stops.c.stop_name,
+            schema.stops.c.stop_code,
+            schema.stops.c.stop_lat,
+            schema.stops.c.stop_lon,
+            schema.stops.c.location_type,
+            schema.stops.c.parent_station,
+            served,
+        )
+        .select_from(
+            schema.stops.outerjoin(
+                schema.stop_times, schema.stops.c.stop_id == schema.stop_times.c.stop_id
+            )
+        )
+        .group_by(schema.stops.c.stop_id)
+        .having(served > 0)
+        .order_by(served.desc())
+        .limit(limit)
+    )
+    if name is not None:
+        query = query.where(func.lower(schema.stops.c.stop_name) == name.lower())
+    if ids:
+        query = query.where(schema.stops.c.stop_id.in_(ids))
+
+    with engine.connect() as conn:
+        return [_row_to_stop(row) for row in conn.execute(query)]
+
+
+def _children_of(engine: Engine, station_id: str, limit: int) -> list[Stop]:
+    """Return the served platforms belonging to a parent station.
+
+    Parameters
+    ----------
+    engine : Engine
+        Database holding the imported GTFS cache.
+    station_id : str
+        Identifier of the parent station.
+    limit : int
+        Maximum number of platforms returned.
+
+    Returns
+    -------
+    list of Stop
+        Platforms of that station, most-served first.
+    """
+    with engine.connect() as conn:
+        ids = [
+            row.stop_id
+            for row in conn.execute(
+                select(schema.stops.c.stop_id).where(
+                    schema.stops.c.parent_station == station_id
+                )
+            )
+        ]
+    return _served_platforms(engine, ids=ids, limit=limit) if ids else []
+
+
+def stop_group(
+    engine: Engine, reference: str, limit: int = DEFAULT_GROUP_SIZE
+) -> StopGroup | None:
+    """Resolve a user-supplied reference into a group of platforms.
+
+    Resolution order, most specific first: an exact stop identifier, a parent
+    station (expanded to its platforms), an exact stop code, an exact name,
+    then a partial name match.
+
+    Parameters
+    ----------
+    engine : Engine
+        Database holding the imported GTFS cache.
+    reference : str
+        A stop_id, a stop code, or a stop name such as ``"Quinconces"``.
+    limit : int
+        Maximum number of platforms in the group.
+
+    Returns
+    -------
+    StopGroup or None
+        The resolved group, or None when nothing matches.
+    """
+    reference = reference.strip()
+    if not reference:
+        return None
+
+    with engine.connect() as conn:
+        exact = conn.execute(
+            select(
+                schema.stops.c.stop_id,
+                schema.stops.c.stop_name,
+                schema.stops.c.stop_code,
+                schema.stops.c.stop_lat,
+                schema.stops.c.stop_lon,
+                schema.stops.c.location_type,
+                schema.stops.c.parent_station,
+            ).where(schema.stops.c.stop_id == reference)
+        ).first()
+
+    if exact is not None:
+        stop = _row_to_stop(exact)
+        if stop.is_station:
+            # A station is a container; SIRI only answers for its platforms.
+            children = _children_of(engine, stop.id, limit)
+            if children:
+                return StopGroup(name=stop.name, stops=children)
+        return StopGroup(name=stop.name, stops=[stop])
+
+    with engine.connect() as conn:
+        by_code = conn.execute(
+            select(schema.stops.c.stop_name).where(
+                func.lower(schema.stops.c.stop_code) == reference.lower()
+            )
+        ).first()
+        name = by_code.stop_name if by_code else None
+
+        if name is None:
+            # Exact name first, so "Gambetta" does not lose to "Gambetta - madd".
+            hit = conn.execute(
+                select(schema.stops.c.stop_name)
+                .where(func.lower(schema.stops.c.stop_name) == reference.lower())
+                .limit(1)
+            ).first()
+            name = hit.stop_name if hit else None
+
+        if name is None:
+            hit = conn.execute(
+                select(schema.stops.c.stop_name)
+                .where(schema.stops.c.stop_name.ilike(f"%{reference}%"))
+                .limit(1)
+            ).first()
+            name = hit.stop_name if hit else None
+
+    if name is None:
+        return None
+
+    platforms = _served_platforms(engine, name=name, limit=limit)
+    if not platforms:
+        return None
+    return StopGroup(name=name, stops=platforms)
+
+
+def mode_lookup(engine: Engine) -> tuple[dict[str, TransportMode], dict[str, TransportMode]]:
+    """Build maps from route identifier and from line name to mode of transport.
+
+    The real-time sources report a line without saying whether it is a tram, a
+    bus or a boat, so "B" would print as "Line B" instead of "Tram B". These
+    maps put the mode back.
+
+    Parameters
+    ----------
+    engine : Engine
+        Database holding the imported GTFS cache.
+
+    Returns
+    -------
+    tuple of dict
+        ``(route_id -> mode, lowercased short name -> mode)``. A short name is
+        only included when every route sharing it has the same mode, so an
+        ambiguous name degrades to unknown rather than to a wrong guess.
+    """
+    by_id: dict[str, TransportMode] = {}
+    by_name: dict[str, list[TransportMode]] = {}
+
+    with engine.connect() as conn:
+        rows = conn.execute(
+            select(
+                schema.routes.c.route_id,
+                schema.routes.c.route_short_name,
+                schema.routes.c.route_type,
+            )
+        ).all()
+
+    for row in rows:
+        mode = ROUTE_TYPE_TO_MODE.get(row.route_type, TransportMode.UNKNOWN)
+        by_id[row.route_id] = mode
+        if row.route_short_name:
+            by_name.setdefault(row.route_short_name.lower(), []).append(mode)
+
+    unambiguous = {
+        name: modes[0] for name, modes in by_name.items() if len(set(modes)) == 1
+    }
+    return by_id, unambiguous

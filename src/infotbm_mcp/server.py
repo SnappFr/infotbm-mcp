@@ -1,0 +1,601 @@
+"""FastMCP server exposing the TBM network of Bordeaux Métropole.
+
+Tools are deliberately thin: they resolve what the caller meant, delegate to a
+source module, and hand the result to :mod:`infotbm_mcp.formatting`. Every tool
+returns text rather than JSON, which costs roughly a third of the tokens and
+reads back verbatim.
+
+Two design choices are worth knowing before reading further:
+
+- The GTFS cache is built lazily. The server starts instantly and the first
+  tool needing static data triggers the download and import, which takes about
+  half a minute once. Nothing blocks startup.
+- Stop arguments accept a name as readily as an identifier. Nobody asks for
+  departures at "4970", they ask for Quinconces, so every stop argument goes
+  through :func:`_resolve_group`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import date, datetime
+from typing import Annotated
+
+from fastmcp import FastMCP
+from pydantic import Field
+from sqlalchemy import Engine, create_engine, select
+
+from .config import Settings, load_settings, setup_logging
+from .db import loader, schema
+from .formatting import (
+    PARIS,
+    format_alerts,
+    format_departures,
+    format_feed_status,
+    format_line_stops,
+    format_lines,
+    format_stops,
+    format_timetable,
+    format_vehicles,
+)
+from .models import Departure, FeedHealth, FeedStatus, TransportMode, VehiclePosition
+from .resolve import StopGroup, mode_lookup, stop_group
+from .sources import gtfs_rt, gtfs_static, saeiv, siri
+
+logger = setup_logging()
+
+mcp = FastMCP(
+    name="infotbm",
+    instructions=(
+        "Public transport for Bordeaux Métropole (TBM network: tram, bus and "
+        "BatCub boats). Use find_stop first when the user names a place, then "
+        "next_departures for real-time information or timetable for scheduled "
+        "times. All times are Europe/Paris."
+    ),
+)
+
+_settings: Settings | None = None
+_engine: Engine | None = None
+_engine_lock = asyncio.Lock()
+_name_cache: tuple[dict[str, str], dict[str, str]] | None = None
+_mode_cache: tuple[dict[str, TransportMode], dict[str, TransportMode]] | None = None
+
+
+def get_settings() -> Settings:
+    """Return the process-wide settings, loading them on first use.
+
+    Returns
+    -------
+    Settings
+        Configuration read from the environment.
+    """
+    global _settings
+    if _settings is None:
+        _settings = load_settings()
+    return _settings
+
+
+async def get_engine() -> Engine:
+    """Return the database engine, importing the GTFS feed if needed.
+
+    The import is guarded by a lock so two concurrent tool calls on a cold
+    cache do not both download twenty megabytes.
+
+    Returns
+    -------
+    Engine
+        A ready SQLAlchemy engine whose GTFS tables are populated.
+    """
+    global _engine
+    settings = get_settings()
+    async with _engine_lock:
+        if _engine is None:
+            _engine = create_engine(settings.database_url, future=True)
+        # ensure_ready is synchronous and occasionally slow (download plus
+        # import), so it runs in a worker thread to keep the event loop free.
+        stats = await asyncio.to_thread(loader.ensure_ready, _engine, settings)
+        if stats is not None:
+            logger.info("GTFS cache rebuilt: %s", stats)
+            global _name_cache, _mode_cache
+            _name_cache = None
+            _mode_cache = None
+    return _engine
+
+
+async def _name_maps() -> tuple[dict[str, str], dict[str, str]]:
+    """Return lookup tables resolving route and stop identifiers to names.
+
+    The real-time feeds speak in identifiers only. These maps let the tools
+    print "Tram B towards Pessac" instead of "route 60, stop 4970".
+
+    Returns
+    -------
+    tuple of dict
+        ``(route_id -> short name, stop_id -> stop name)``.
+    """
+    global _name_cache
+    if _name_cache is not None:
+        return _name_cache
+    engine = await get_engine()
+
+    def _load() -> tuple[dict[str, str], dict[str, str]]:
+        with engine.connect() as conn:
+            routes = {
+                row.route_id: row.route_short_name or row.route_id
+                for row in conn.execute(
+                    select(schema.routes.c.route_id, schema.routes.c.route_short_name)
+                )
+            }
+            stops = {
+                row.stop_id: row.stop_name
+                for row in conn.execute(select(schema.stops.c.stop_id, schema.stops.c.stop_name))
+            }
+        return routes, stops
+
+    _name_cache = await asyncio.to_thread(_load)
+    return _name_cache
+
+
+async def _resolve_group(reference: str) -> StopGroup | None:
+    """Turn whatever the caller wrote into the platforms a passenger means.
+
+    Parameters
+    ----------
+    reference : str
+        A GTFS stop_id, a stop code, or a stop name such as "Quinconces".
+
+    Returns
+    -------
+    StopGroup or None
+        The matching platforms, busiest first, or None when nothing matches.
+    """
+    engine = await get_engine()
+    return await asyncio.to_thread(stop_group, engine, reference)
+
+
+async def _modes() -> tuple[dict[str, TransportMode], dict[str, TransportMode]]:
+    """Return the route-to-mode lookups, built once per cache generation.
+
+    Returns
+    -------
+    tuple of dict
+        ``(route_id -> mode, line name -> mode)``.
+    """
+    global _mode_cache
+    if _mode_cache is None:
+        engine = await get_engine()
+        _mode_cache = await asyncio.to_thread(mode_lookup, engine)
+    return _mode_cache
+
+
+def _apply_mode(item: Departure | VehiclePosition, by_id, by_name) -> None:
+    """Fill in the mode of transport on a real-time item, in place.
+
+    The real-time feeds name a line without saying what kind of vehicle runs
+    it, so "B" would print as "Line B" rather than "Tram B".
+
+    Parameters
+    ----------
+    item : Departure or VehiclePosition
+        Item to annotate.
+    by_id, by_name : dict
+        Lookups from :func:`infotbm_mcp.resolve.mode_lookup`.
+    """
+    if item.mode is not TransportMode.UNKNOWN:
+        return
+    mode = by_id.get(item.line_id or "")
+    if mode is None and item.line_name:
+        mode = by_name.get(item.line_name.lower())
+    if mode is not None:
+        item.mode = mode
+
+
+def _departure_key(departure: Departure) -> tuple:
+    """Build a sort and deduplication key for a departure.
+
+    Parameters
+    ----------
+    departure : Departure
+        The departure to key.
+
+    Returns
+    -------
+    tuple
+        Sortable by time, with a far-future sentinel for undated entries so
+        they sink to the bottom instead of raising on comparison.
+    """
+    moment = departure.expected or departure.scheduled
+    return (
+        moment or datetime.max.replace(tzinfo=PARIS),
+        departure.line_name,
+        departure.destination or "",
+    )
+
+
+def _matches_direction(destination: str | None, wanted: str | None) -> bool:
+    """Tell whether a destination matches what the caller asked for.
+
+    Matching is a case-insensitive substring test, because people name a
+    terminus loosely: "Pessac" should match "Pessac Centre", and typing the
+    full headsign should not be required.
+
+    Parameters
+    ----------
+    destination : str or None
+        Headsign of the departure.
+    wanted : str or None
+        Direction the caller asked for. None matches everything.
+
+    Returns
+    -------
+    bool
+        True when the departure should be kept.
+    """
+    if not wanted:
+        return True
+    return bool(destination) and wanted.casefold() in destination.casefold()
+
+
+def _timetable_for_group(engine, group: StopGroup, day, line, limit, direction=None):
+    """Merge the scheduled departures of every platform of a stop.
+
+    Parameters
+    ----------
+    engine : Engine
+        Database holding the imported GTFS cache.
+    group : StopGroup
+        Platforms to combine.
+    day : datetime.date
+        Service date.
+    line : str or None
+        Optional line filter.
+    direction : str or None
+        Optional terminus filter, matched as a substring of the headsign.
+    limit : int or None
+        Maximum entries returned, applied after merging so the earliest
+        departures of the whole stop win rather than the earliest of one
+        arbitrary platform.
+
+    Returns
+    -------
+    list of ScheduledDeparture
+        Departures ordered by time. GTFS times beyond 24:00:00 sort correctly
+        as text, which is exactly why they are kept as written.
+    """
+    merged = []
+    for stop_id in group.ids:
+        merged.extend(
+            entry
+            for entry in gtfs_static.timetable(engine, stop_id, day, line, None)
+            if _matches_direction(entry.destination, direction)
+        )
+    merged.sort(key=lambda entry: (entry.departure_time, entry.line_name))
+    return merged[:limit] if limit else merged
+
+
+@mcp.tool
+async def find_stop(
+    query: Annotated[
+        str | None, Field(description="Stop name or code to search for, e.g. 'Quinconces'")
+    ] = None,
+    latitude: Annotated[float | None, Field(description="Latitude to search around")] = None,
+    longitude: Annotated[float | None, Field(description="Longitude to search around")] = None,
+    radius_m: Annotated[int, Field(description="Search radius in metres", ge=50, le=5000)] = 1000,
+    limit: Annotated[int, Field(description="Maximum results", ge=1, le=50)] = 10,
+) -> str:
+    """Find a stop by name or code, or list the stops near a position.
+
+    Start here when the user names a place: the identifiers this returns are
+    what every other tool expects.
+    """
+    if not query and (latitude is None or longitude is None):
+        return "Provide either a query, or both latitude and longitude."
+    engine = await get_engine()
+    stops = await asyncio.to_thread(
+        gtfs_static.find_stops, engine, query, latitude, longitude, radius_m, limit
+    )
+    return format_stops(stops, query=query)
+
+
+@mcp.tool
+async def next_departures(
+    stop: Annotated[str, Field(description="Stop name or GTFS stop id, e.g. 'Quinconces'")],
+    line: Annotated[
+        str | None, Field(description="Restrict to one line, e.g. 'B' or '11'")
+    ] = None,
+    direction: Annotated[
+        str | None,
+        Field(description="Restrict to one direction by terminus, e.g. 'Pessac'"),
+    ] = None,
+    limit: Annotated[int, Field(description="Maximum departures", ge=1, le=30)] = 10,
+) -> str:
+    """Give the next real-time departures at a stop.
+
+    A named stop such as Quinconces covers several platforms, and the live
+    feed answers per platform, so all of them are queried at once and merged.
+    Falls back to the printed timetable when nothing is running, which usually
+    means service has ended for the day.
+    """
+    group = await _resolve_group(stop)
+    if group is None:
+        return f"No stop matches {stop!r}. Try find_stop to look it up."
+
+    settings = get_settings()
+    by_id, by_name = await _modes()
+
+    async def one(stop_id: str) -> list[Departure]:
+        """Fetch one platform, treating an outage as simply no departures."""
+        try:
+            return await siri.next_departures(settings, stop_id, line=line, limit=limit)
+        except siri.SiriError as exc:
+            logger.warning("SIRI unavailable for stop %s: %s", stop_id, exc)
+            return []
+
+    batches = await asyncio.gather(*(one(stop_id) for stop_id in group.ids))
+
+    # The same vehicle can be reported by two adjacent platforms of the same
+    # station; keep one entry per line, destination and time.
+    seen: set[tuple] = set()
+    merged: list[Departure] = []
+    for departure in sorted((d for batch in batches for d in batch), key=_departure_key):
+        if not _matches_direction(departure.destination, direction):
+            continue
+        key = _departure_key(departure)
+        if key in seen:
+            continue
+        seen.add(key)
+        _apply_mode(departure, by_id, by_name)
+        merged.append(departure)
+        if len(merged) >= limit:
+            break
+
+    if merged:
+        return format_departures(
+            merged, group.name, group.primary.id, platforms=len(group.stops)
+        )
+
+    # Nothing live: show what is still scheduled today rather than an empty
+    # board, flagged as timetable-only by the formatter.
+    engine = await get_engine()
+    today = datetime.now(PARIS).date()
+    scheduled = await asyncio.to_thread(
+        _timetable_for_group, engine, group, today, line, limit, direction
+    )
+    if scheduled:
+        return format_timetable(scheduled, group.name, today.isoformat())
+    return format_departures(
+        [], group.name, group.primary.id, platforms=len(group.stops)
+    )
+
+
+@mcp.tool
+async def list_lines(
+    mode: Annotated[
+        str | None, Field(description="Filter by mode: 'tram', 'bus' or 'boat'")
+    ] = None,
+) -> str:
+    """List the lines of the network, grouped by mode of transport."""
+    engine = await get_engine()
+    parsed: TransportMode | None = None
+    if mode:
+        try:
+            parsed = TransportMode(mode.lower())
+        except ValueError:
+            return f"Unknown mode {mode!r}. Use 'tram', 'bus' or 'boat'."
+    lines = await asyncio.to_thread(gtfs_static.list_lines, engine, parsed)
+    return format_lines(lines)
+
+
+@mcp.tool
+async def line_stops(
+    line: Annotated[str, Field(description="Line short name or id, e.g. 'B' or '11'")],
+    direction: Annotated[
+        int | None, Field(description="GTFS direction_id, 0 or 1; omit for both", ge=0, le=1)
+    ] = None,
+) -> str:
+    """List the stops served by a line, in order, for each direction."""
+    engine = await get_engine()
+    by_direction = await asyncio.to_thread(gtfs_static.line_stops, engine, line, direction)
+    if not by_direction:
+        return f"No line matches {line!r}. Try list_lines to see what exists."
+
+    all_lines = await asyncio.to_thread(gtfs_static.list_lines, engine, None)
+    needle = line.casefold()
+    described = next(
+        (item for item in all_lines if needle in (item.id.casefold(), item.name.casefold())),
+        None,
+    )
+    if described is None:
+        return f"No line matches {line!r}. Try list_lines to see what exists."
+
+    # The source keys directions by GTFS direction_id, which means nothing to a
+    # reader. Label each one by its terminus instead.
+    labelled = {
+        (stops[-1].name if stops else f"direction {direction_id}"): stops
+        for direction_id, stops in sorted(by_direction.items())
+    }
+    return format_line_stops(described, labelled)
+
+
+@mcp.tool
+async def timetable(
+    stop: Annotated[str, Field(description="Stop name or GTFS stop id")],
+    service_date: Annotated[
+        str | None, Field(description="Date as YYYY-MM-DD; defaults to today")
+    ] = None,
+    line: Annotated[str | None, Field(description="Restrict to one line, e.g. 'B'")] = None,
+    direction: Annotated[
+        str | None,
+        Field(description="Restrict to one direction by terminus, e.g. 'Pessac'"),
+    ] = None,
+    limit: Annotated[int, Field(description="Maximum entries listed", ge=1, le=200)] = 20,
+) -> str:
+    """Give the scheduled timetable at a stop, with the first and last departure.
+
+    This answers questions like "what time is the last tram B towards Pessac
+    on Sunday". It reads the printed timetable, not live data, so it works for
+    any date the feed covers.
+    """
+    group = await _resolve_group(stop)
+    if group is None:
+        return f"No stop matches {stop!r}. Try find_stop to look it up."
+
+    try:
+        day = date.fromisoformat(service_date) if service_date else datetime.now(PARIS).date()
+    except ValueError:
+        return f"Invalid date {service_date!r}. Use the YYYY-MM-DD format."
+
+    engine = await get_engine()
+    entries = await asyncio.to_thread(
+        _timetable_for_group, engine, group, day, line, limit, direction
+    )
+    full_day = await asyncio.to_thread(
+        _timetable_for_group, engine, group, day, line, None, direction
+    )
+    first = full_day[0] if full_day else None
+    last = full_day[-1] if full_day else None
+    return format_timetable(entries, group.name, day.isoformat(), first=first, last=last)
+
+
+@mcp.tool
+async def vehicle_positions(
+    line: Annotated[str | None, Field(description="Restrict to one line, e.g. 'B'")] = None,
+    near_stop: Annotated[
+        str | None, Field(description="Only vehicles within about a kilometre of this stop")
+    ] = None,
+) -> str:
+    """Show where vehicles currently are on the network.
+
+    Answers "where is my tram right now". Only vehicles actually in service
+    appear; the feed says nothing about the rest.
+    """
+    settings = get_settings()
+    route_names, stop_names = await _name_maps()
+    by_id, by_name = await _modes()
+
+    bbox = None
+    if near_stop:
+        group = await _resolve_group(near_stop)
+        if group is None:
+            return f"No stop matches {near_stop!r}."
+        anchor = next((s for s in group.stops if s.lat is not None and s.lon is not None), None)
+        if anchor is None:
+            return f"No stop with a known position matches {near_stop!r}."
+        # About one kilometre. A degree of longitude is shorter than a degree
+        # of latitude at Bordeaux's latitude (roughly 44.84), hence the
+        # different spans.
+        dlat, dlon = 0.009, 0.013
+        bbox = (anchor.lon - dlon, anchor.lat - dlat, anchor.lon + dlon, anchor.lat + dlat)
+
+    try:
+        vehicles = await gtfs_rt.vehicle_positions(
+            settings, line=line, bbox=bbox, route_names=route_names, stop_names=stop_names
+        )
+    except gtfs_rt.GtfsRtError as exc:
+        return f"Vehicle feed unavailable: {exc}"
+
+    for vehicle in vehicles:
+        _apply_mode(vehicle, by_id, by_name)
+        # TBM puts the terminus in vehicle.label rather than a fleet number,
+        # and the feed carries no headsign, so this is the only destination
+        # available. Verified against the live feed on the tram B.
+        if not vehicle.destination and vehicle.label:
+            vehicle.destination = vehicle.label.title()
+            vehicle.label = None
+
+    # SAEIV adds delay and wheelchair accessibility when a token is configured;
+    # without one this returns the list untouched.
+    vehicles = await saeiv.enrich_vehicles(settings, vehicles)
+    return format_vehicles(vehicles)
+
+
+@mcp.tool
+async def service_alerts(
+    line: Annotated[str | None, Field(description="Restrict to one line, e.g. 'C'")] = None,
+) -> str:
+    """List current disruptions on the network.
+
+    TBM publishes disruptions per line, never per stop, so a quiet answer for
+    a line means that line is running normally.
+    """
+    settings = get_settings()
+    route_names, _ = await _name_maps()
+    try:
+        alerts = await gtfs_rt.service_alerts(settings, line=line, route_names=route_names)
+    except gtfs_rt.GtfsRtError as exc:
+        return f"Alert feed unavailable: {exc}"
+    return format_alerts(alerts)
+
+
+@mcp.tool
+async def feed_status() -> str:
+    """Report how fresh every data source is, and the state of the local cache.
+
+    Use it when an answer looks wrong or stale: it turns "is this up to date"
+    into something checkable.
+    """
+    settings = get_settings()
+    feeds = []
+    for feed_name in ("vehicles", "trip_updates", "alerts"):
+        try:
+            feeds.append(await gtfs_rt.feed_health(settings, feed_name))
+        except gtfs_rt.GtfsRtError as exc:
+            feeds.append(FeedHealth(name=feed_name, available=False, detail=str(exc)))
+
+    ok, detail = await siri.check_status(settings)
+    feeds.append(FeedHealth(name="siri", available=ok, detail=None if ok else detail))
+
+    info: dict = {}
+    try:
+        engine = await get_engine()
+        info = await asyncio.to_thread(gtfs_static.feed_info, engine)
+    except Exception as exc:  # noqa: BLE001 - status must never fail
+        logger.warning("GTFS cache unavailable: %s", exc)
+
+    status = FeedStatus(
+        feeds=feeds,
+        database_url=_redact(settings.database_url),
+        gtfs_feed_version=info.get("feed_version"),
+        gtfs_valid_from=info.get("feed_start_date"),
+        gtfs_valid_until=info.get("feed_end_date"),
+        gtfs_imported_at=info.get("imported_at"),
+        stop_count=info.get("stop_count"),
+        route_count=info.get("route_count"),
+    )
+    return format_feed_status(status)
+
+
+def _redact(url: str) -> str:
+    """Hide the password in a database URL before showing it.
+
+    Parameters
+    ----------
+    url : str
+        A SQLAlchemy URL, possibly carrying credentials.
+
+    Returns
+    -------
+    str
+        The same URL with any password replaced by ``***``.
+    """
+    if "@" not in url or "://" not in url:
+        return url
+    scheme, rest = url.split("://", 1)
+    creds, host = rest.rsplit("@", 1)
+    if ":" in creds:
+        user = creds.split(":", 1)[0]
+        creds = f"{user}:***"
+    return f"{scheme}://{creds}@{host}"
+
+
+def main() -> None:
+    """Run the MCP server over stdio.
+
+    This is the console entry point declared in ``pyproject.toml``.
+    """
+    logger.info("starting infotbm MCP server")
+    mcp.run()
+
+
+if __name__ == "__main__":
+    main()

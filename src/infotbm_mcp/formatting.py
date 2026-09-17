@@ -153,6 +153,7 @@ def format_departures(
     stop_name: str,
     stop_id: str,
     now: datetime | None = None,
+    platforms: int = 1,
 ) -> str:
     """Render a real-time departure board.
 
@@ -167,6 +168,10 @@ def format_departures(
     now : datetime, optional
         Reference instant for the relative countdown. Defaults to the
         current time.
+    platforms : int
+        Number of platforms merged into this board. Above one, the heading
+        says so instead of naming a single platform, which would suggest the
+        board covers less than it does.
 
     Returns
     -------
@@ -175,7 +180,8 @@ def format_departures(
         information too: it usually means the service has finished for the day.
     """
     now = now or datetime.now(PARIS)
-    header = f"{stop_name} (stop {stop_id}) - departures at {now.strftime('%H:%M')}"
+    where = f"{platforms} platforms" if platforms > 1 else f"stop {stop_id}"
+    header = f"{stop_name} ({where}) - departures at {now.strftime('%H:%M')}"
     if not departures:
         return f"{header}\n\nNo departures reported. Service may have ended for the day."
 
