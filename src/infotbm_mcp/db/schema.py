@@ -223,4 +223,14 @@ def create_indexes(engine: sa.engine.Engine) -> None:
     """
     for name, table, columns in _EXTRA_INDEX_SPECS:
         index = sa.Index(name, *(table.c[column] for column in columns))
-        index.create(engine, checkfirst=True)
+        try:
+            index.create(engine, checkfirst=True)
+        finally:
+            # Constructing an Index attaches it to its Table, and Table.indexes
+            # is a set keyed by object identity rather than by name. Left in
+            # place, a second call would attach a second object with the same
+            # name, and a later create_all() on a fresh engine would then emit
+            # one CREATE INDEX per object and fail on the duplicate. Detaching
+            # also keeps these indexes out of create_core_tables(), which is
+            # the whole point of deferring them until after the bulk import.
+            table.indexes.discard(index)
