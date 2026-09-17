@@ -1,0 +1,176 @@
+"""Typed models shared by the data sources and the MCP tools.
+
+These models are the contract between layers: sources produce them, tools
+serialise them. They are deliberately flat and free of upstream jargon, so the
+output a language model reads never mentions ``MonitoredStopVisit`` or
+``rs_sv_ligne_a``.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from enum import StrEnum
+
+from pydantic import BaseModel, Field
+
+
+class TransportMode(StrEnum):
+    """Mode of transport, normalised across every upstream source.
+
+    GTFS ``route_type`` maps as 0 to :attr:`TRAM`, 3 to :attr:`BUS` and 4 to
+    :attr:`BOAT`; the TBM network uses no other value.
+    """
+
+    TRAM = "tram"
+    BUS = "bus"
+    BOAT = "boat"
+    UNKNOWN = "unknown"
+
+
+# GTFS route_type values actually present in the Bordeaux feed. Anything else
+# falls back to UNKNOWN rather than raising: a new mode should not break a tool.
+ROUTE_TYPE_TO_MODE: dict[int, TransportMode] = {
+    0: TransportMode.TRAM,
+    3: TransportMode.BUS,
+    4: TransportMode.BOAT,
+}
+
+
+class Stop(BaseModel):
+    """A stop or a parent station of the TBM network."""
+
+    id: str = Field(description="GTFS stop_id, the identifier every other tool expects")
+    name: str = Field(description="Human-readable stop name, for example 'Quinconces'")
+    code: str | None = Field(default=None, description="Public stop code printed on the pole")
+    lat: float | None = None
+    lon: float | None = None
+    is_station: bool = Field(
+        default=False,
+        description="True for a parent station grouping several physical stops",
+    )
+    parent_station: str | None = Field(
+        default=None, description="Identifier of the parent station, when this is a platform"
+    )
+    distance_m: float | None = Field(
+        default=None, description="Distance from the searched point, when searching by position"
+    )
+
+
+class Line(BaseModel):
+    """A commercial line of the network."""
+
+    id: str = Field(description="GTFS route_id")
+    name: str = Field(description="Short name as displayed on vehicles, for example 'B' or '11'")
+    long_name: str | None = Field(default=None, description="Full descriptive name")
+    mode: TransportMode = TransportMode.UNKNOWN
+    color: str | None = Field(default=None, description="Hex colour without the leading '#'")
+
+
+class Departure(BaseModel):
+    """A real-time departure at a stop.
+
+    ``expected`` is the live prediction and ``scheduled`` the timetable value.
+    Both are present whenever upstream provides them; :attr:`delay_seconds` is
+    derived from the pair rather than trusted from a separate field.
+    """
+
+    line_name: str
+    line_id: str | None = None
+    mode: TransportMode = TransportMode.UNKNOWN
+    destination: str | None = Field(default=None, description="Headsign shown to passengers")
+    scheduled: datetime | None = None
+    expected: datetime | None = None
+    delay_seconds: int | None = None
+    cancelled: bool = False
+    realtime: bool = Field(
+        default=True,
+        description="False when the entry falls back to the static timetable",
+    )
+    vehicle_id: str | None = None
+
+
+class ScheduledDeparture(BaseModel):
+    """A timetable entry, independent of any real-time information."""
+
+    line_name: str
+    line_id: str
+    mode: TransportMode = TransportMode.UNKNOWN
+    destination: str | None = None
+    departure_time: str = Field(
+        description=(
+            "GTFS departure time as written in the feed, which may exceed 24:00:00 "
+            "for night service (for example '24:08:51' means 00:08:51 the next day)"
+        )
+    )
+    service_date: str = Field(description="Service date in ISO format, YYYY-MM-DD")
+    trip_id: str
+
+
+class VehiclePosition(BaseModel):
+    """Live position of a vehicle in service."""
+
+    vehicle_id: str
+    label: str | None = Field(default=None, description="Vehicle number displayed on the body")
+    line_name: str | None = None
+    line_id: str | None = None
+    mode: TransportMode = TransportMode.UNKNOWN
+    destination: str | None = None
+    lat: float
+    lon: float
+    bearing: float | None = Field(default=None, description="Heading in degrees, 0 is north")
+    speed_kmh: float | None = None
+    status: str | None = Field(
+        default=None, description="For example 'in_transit_to' or 'stopped_at'"
+    )
+    current_stop: str | None = Field(default=None, description="Name of the stop being served")
+    next_stop: str | None = None
+    delay_seconds: int | None = Field(
+        default=None, description="Only available with SAEIV enrichment"
+    )
+    wheelchair_accessible: bool | None = Field(
+        default=None, description="Only available with SAEIV enrichment"
+    )
+    timestamp: datetime | None = None
+
+
+class ServiceAlert(BaseModel):
+    """A disruption published on the network.
+
+    The TBM feed scopes alerts to lines only: no alert carries a stop, so there
+    is intentionally no stop field here.
+    """
+
+    id: str
+    header: str
+    description: str | None = None
+    effect: str | None = Field(default=None, description="GTFS-RT effect, for example 'DETOUR'")
+    cause: str | None = None
+    line_ids: list[str] = Field(default_factory=list)
+    line_names: list[str] = Field(default_factory=list)
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
+    url: str | None = None
+
+
+class FeedHealth(BaseModel):
+    """Freshness of a single upstream feed."""
+
+    name: str
+    available: bool
+    last_updated: datetime | None = None
+    age_seconds: float | None = None
+    entity_count: int | None = None
+    detail: str | None = Field(default=None, description="Error message when unavailable")
+
+
+class FeedStatus(BaseModel):
+    """Overall health of the server: upstream feeds plus the local cache."""
+
+    feeds: list[FeedHealth]
+    database_url: str = Field(description="Backend in use, with any password redacted")
+    gtfs_feed_version: str | None = None
+    gtfs_valid_from: str | None = None
+    gtfs_valid_until: str | None = None
+    gtfs_imported_at: datetime | None = None
+    stop_count: int | None = None
+    route_count: int | None = None
