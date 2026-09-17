@@ -1,0 +1,73 @@
+# Ephemeral database backends for the infotbm-mcp test suite.
+#
+# Both services store their data on tmpfs: nothing survives a restart, and
+# there is nothing on disk to clean up between test runs. Credentials are the
+# fixed, non-secret "tbm" triple the test suite expects; do not reuse them
+# outside this file.
+#
+# Usage:
+#   docker compose -f compose.test.yaml up -d --wait
+#   DATABASE_URL=postgresql+psycopg://tbm:tbm@localhost:5432/tbm uv run pytest
+#   DATABASE_URL=mysql+pymysql://tbm:tbm@localhost:3306/tbm uv run pytest
+#   docker compose -f compose.test.yaml down -v
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: tbm
+      POSTGRES_USER: tbm
+      POSTGRES_PASSWORD: tbm
+    ports:
+      - "5432:5432"
+    tmpfs:
+      # Keeps the whole data directory in memory: fast, and nothing is left
+      # behind when the container stops.
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tbm -d tbm"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: tbm
+      MYSQL_USER: tbm
+      MYSQL_PASSWORD: tbm
+      # The tbm user is enough for the test suite; only root needs a
+      # password of its own so the server does not refuse to start.
+      MYSQL_ROOT_PASSWORD: tbm
+    command:
+      # LOCAL INFILE is off by default since MySQL 8; the GTFS import path
+      # needs it for bulk-loading CSV files with LOAD DATA LOCAL INFILE.
+      - --local-infile=1
+      # Explicit utf8mb4 with the 8.4 default collation, spelled out rather
+      # than left to image defaults, so a VARCHAR(255) index never hits the
+      # old "Specified key was too long" trap: MySQL 8.4's default InnoDB
+      # row format (DYNAMIC) and always-on large prefixes already avoid it,
+      # but pinning the charset/collation here keeps that guarantee explicit
+      # instead of implicit.
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+    ports:
+      - "3306:3306"
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "mysqladmin",
+          "ping",
+          "-h",
+          "localhost",
+          "-u",
+          "tbm",
+          "--password=tbm",
+        ]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
