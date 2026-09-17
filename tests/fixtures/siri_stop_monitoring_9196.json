@@ -1,0 +1,220 @@
+{
+  "Siri": {
+    "ServiceDelivery": {
+      "ResponseTimestamp": "2026-09-17T23:14:50Z",
+      "Version": "2.0",
+      "ProducerRef": "bordeaux",
+      "ResponseMessageIdentifier": "bordeaux:StopMonitoring:4132896",
+      "StopMonitoringDelivery": [
+        {
+          "ResponseTimestamp": "2026-09-17T23:14:50Z",
+          "Version": "2.0",
+          "Status": true,
+          "MonitoredStopVisit": [
+            {
+              "RecordedAtTime": "2026-09-17T23:14:43Z",
+              "MonitoringRef": {
+                "value": "bordeaux:StopPoint:BP:9196:LOC"
+              },
+              "MonitoredVehicleJourney": {
+                "LineRef": {
+                  "value": "bordeaux:Line:16:LOC"
+                },
+                "DirectionRef": {
+                  "value": "0"
+                },
+                "FramedVehicleJourneyRef": {
+                  "DatedVehicleJourneyRef": "bordeaux:ServiceJourney:b_268437553_17"
+                },
+                "DirectionName": [
+                  {
+                    "value": "MERIGNAC Les Pins"
+                  }
+                ],
+                "DestinationRef": {
+                  "value": "bordeaux:StopPoint:BP:7272:LOC"
+                },
+                "DestinationName": [
+                  {
+                    "value": "MERIGNAC LES PINS"
+                  }
+                ],
+                "MonitoredCall": {
+                  "StopPointName": [
+                    {
+                      "value": "Palais de Justice"
+                    }
+                  ],
+                  "Order": 5,
+                  "ExpectedArrivalTime": "2026-09-17T23:19:37Z",
+                  "ExpectedDepartureTime": "2026-09-17T23:19:37Z",
+                  "AimedArrivalTime": "2026-09-17T23:19:30Z",
+                  "AimedDepartureTime": "2026-09-17T23:19:30Z"
+                }
+              }
+            },
+            {
+              "RecordedAtTime": "2026-09-17T23:14:43Z",
+              "MonitoringRef": {
+                "value": "bordeaux:StopPoint:BP:9196:LOC"
+              },
+              "MonitoredVehicleJourney": {
+                "LineRef": {
+                  "value": "bordeaux:Line:05:LOC"
+                },
+                "DirectionRef": {
+                  "value": "0"
+                },
+                "FramedVehicleJourneyRef": {
+                  "DatedVehicleJourneyRef": "bordeaux:ServiceJourney:b_268436097_17"
+                },
+                "DirectionName": [
+                  {
+                    "value": "BORDEAUX Bassins à Flot"
+                  }
+                ],
+                "DestinationRef": {
+                  "value": "bordeaux:StopPoint:BP:8973:LOC"
+                },
+                "DestinationName": [
+                  {
+                    "value": "BASSINS A FLOT"
+                  }
+                ],
+                "MonitoredCall": {
+                  "StopPointName": [
+                    {
+                      "value": "Palais de Justice"
+                    }
+                  ],
+                  "Order": 31,
+                  "ExpectedArrivalTime": "2026-09-17T23:34:36Z",
+                  "ExpectedDepartureTime": "2026-09-17T23:34:36Z",
+                  "AimedArrivalTime": "2026-09-17T23:32:39Z",
+                  "AimedDepartureTime": "2026-09-17T23:32:39Z"
+                }
+              }
+            },
+            {
+              "MonitoringRef": {
+                "value": "bordeaux:StopPoint:BP:9196:LOC"
+              },
+              "MonitoredVehicleJourney": {
+                "LineRef": {
+                  "value": "bordeaux:Line:501:LOC"
+                },
+                "DirectionRef": {
+                  "value": "0"
+                },
+                "FramedVehicleJourneyRef": {
+                  "DatedVehicleJourneyRef": "bordeaux:ServiceJourney:b_268439818_17"
+                },
+                "DirectionName": [
+                  {
+                    "value": "Les Aubiers"
+                  }
+                ],
+                "DestinationRef": {
+                  "value": "bordeaux:StopPoint:BP:3006:LOC"
+                },
+                "DestinationName": [
+                  {
+                    "value": "Les Aubiers"
+                  }
+                ],
+                "MonitoredCall": {
+                  "StopPointName": [
+                    {
+                      "value": "Palais de Justice"
+                    }
+                  ],
+                  "Order": 5,
+                  "AimedArrivalTime": "2026-09-18T00:03:39Z",
+                  "AimedDepartureTime": "2026-09-18T00:03:39Z"
+                }
+              }
+            },
+            {
+              "MonitoringRef": {
+                "value": "bordeaux:StopPoint:BP:9196:LOC"
+              },
+              "MonitoredVehicleJourney": {
+                "LineRef": {
+                  "value": "bordeaux:Line:503:LOC"
+                },
+                "DirectionRef": {
+                  "value": "0"
+                },
+                "FramedVehicleJourneyRef": {
+                  "DatedVehicleJourneyRef": "bordeaux:ServiceJourney:b_268439822_17"
+                },
+                "DirectionName": [
+                  {
+                    "value": "Barrière Judaïque"
+                  }
+                ],
+                "DestinationRef": {
+                  "value": "bordeaux:StopPoint:BP:1610:LOC"
+                },
+                "DestinationName": [
+                  {
+                    "value": "Barrière Judaïque"
+                  }
+                ],
+                "MonitoredCall": {
+                  "StopPointName": [
+                    {
+                      "value": "Palais de Justice"
+                    }
+                  ],
+                  "Order": 12,
+                  "AimedArrivalTime": "2026-09-18T00:05:30Z",
+                  "AimedDepartureTime": "2026-09-18T00:05:30Z"
+                }
+              }
+            },
+            {
+              "MonitoringRef": {
+                "value": "bordeaux:StopPoint:BP:9196:LOC"
+              },
+              "MonitoredVehicleJourney": {
+                "LineRef": {
+                  "value": "bordeaux:Line:507:LOC"
+                },
+                "DirectionRef": {
+                  "value": "0"
+                },
+                "FramedVehicleJourneyRef": {
+                  "DatedVehicleJourneyRef": "bordeaux:ServiceJourney:b_268439830_17"
+                },
+                "DirectionName": [
+                  {
+                    "value": "Place des 2 Villes (vers Rocade)"
+                  }
+                ],
+                "DestinationRef": {
+                  "value": "bordeaux:StopPoint:BP:3552:LOC"
+                },
+                "DestinationName": [
+                  {
+                    "value": "Place des 2 Villes (vers Rocade)"
+                  }
+                ],
+                "MonitoredCall": {
+                  "StopPointName": [
+                    {
+                      "value": "Palais de Justice"
+                    }
+                  ],
+                  "Order": 5,
+                  "AimedArrivalTime": "2026-09-18T00:08:39Z",
+                  "AimedDepartureTime": "2026-09-18T00:08:39Z"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

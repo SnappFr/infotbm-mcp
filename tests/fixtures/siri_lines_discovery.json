@@ -1,0 +1,6089 @@
+{
+  "Siri": {
+    "LinesDelivery": {
+      "ResponseTimestamp": "2026-09-17T23:15:10Z",
+      "Version": "2.0",
+      "Status": true,
+      "AnnotatedLineRef": [
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:01:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Lianes 1",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "MERIGNAC Beaudesert",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "ARTIGUES Blancherie",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "1",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:02:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Lianes 2",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "EYSINES Cantinolle / LE TAILLAN La Boétie",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Quinconces",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "2",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:04:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Lianes 4",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Gambetta  Mériadeck",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "PESSAC Cap de Bos",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "4",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:05:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Lianes 5",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Bassins à Flot",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "VILLENAVE Courrejean / VILLENAVE Piscine Chambéry",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "5",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:07:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Lianes 7",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "AMBARES Parabelle",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Centre Commercial du Lac",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "7",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:08:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Lianes 8",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "GRADIGNAN CENTRE",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Hôpital Pellegrin",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "8",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:09:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Lianes 9",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Brandenburg",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Gare St Jean",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "9",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:15:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Lianes 15",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Centre Commercial du Lac",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "VILLENAVE Courrejean",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "15",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:16:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Lianes 16",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "MERIGNAC Les Pins",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Porte de Bourgogne",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "16",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:18:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Stade Atlantique",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "18",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:20:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Principale 20",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "MERIGNAC Cimetière Intercommunal",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Brulatour",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "20",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:22:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Principale 22",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "PAREMPUYRE Fontanieu",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BLANQUEFORT Frankton",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "22",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:23:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Principale 23",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "LE BOUSCAT Hippodrome",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BEGLES Rives d'Arcins",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "23",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:24:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Principale 24",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "PESSAC Romainville",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BOULIAC Centre Commercial",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "24",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:25:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Principale 25",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "BOULIAC Centre Commercial / BOULIAC La Belle Etoile",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX La Cité du Vin",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "25",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:26:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Principale 26",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "MARTIGNAS Les Pins",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "MERIGNAC Lycée Daguin",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "26",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:27:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Principale 27",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "LORMONT Buttinière",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Ravezies",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "27",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:28:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Principale 28",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Galin",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Stalingrad",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "28",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:29:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Principale 29",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "AMBARES Bernatet / SAINT LOUIS Belle Rive",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "CARBON BLANC La Gardette",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "29",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:30:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 30",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "SAINT MEDARD Galaxie",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "MERIGNAC BA 106 / MERIGNAC Lycée Daguin / PESSAC Centre",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "30",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:31:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Lianes 31",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "GRADIGNAN Beausoleil / GRADIGNAN Village 5",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "AMBARES Centre / AMBES Saint Exupéry / BORDEAUX Gare St Jean / CENON Gare",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "31",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:32:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 32",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "FLOIRAC Dravemont",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Brandenburg",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "32",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:33:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 33",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Cracovie",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "MERIGNAC Aéroport",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "33",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:34:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 34",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "MERIGNAC Les Pins",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "TALENCE Peixotto",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "34",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:35:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Lianes 35",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Cracovie",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Gare St Jean",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "35",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:37:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 37",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "SAINT AUBIN DU MEDOC Lycée Sud Médoc",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Parc des Expositions",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "37",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:38:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 38",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "BLANQUEFORT Caychac",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "MERIGNAC Phare",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "38",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:439:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Ligne 39 Est",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "LE TAILLAN Collège du Taillan",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "MERIGNAC Aéroport",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "39 Est",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:39:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Lianes 39",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "St MEDARD ZA Picot",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "VILLENAVE Pyrénées",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "39",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:51:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Directe 51",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "MARTIGNAS Collège Aliénor d'Aquitaine",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Gambetta  Mériadeck",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "51",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:53:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Directe 53",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "AMBES Escarraguel",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Cracovie",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "53",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:454:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Directe 54",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Carle Vernet",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "LORMONT La Gardette",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "54",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:55:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Directe 55",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "PESSAC ZA Magellan",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX République",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "55",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:57:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Directe 57",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "AMBARES  Centre",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "CARBON BLANC La Gardette",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "57",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:460:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 60",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "BASSENS La Chênaie",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Stalingrad",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "60",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:461:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 61",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "AMBES Escarraguel",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Jardin Botanique",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "61",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:64:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 64",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "ARTIGUES Fontderode",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "LORMONT Buttinière",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "64",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:65:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 65",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "ARTIGUES Tout Y Faut",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Stalingrad",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "65",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:66:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 66",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "LORMONT Lauriers",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "LORMONT Buttinière",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "66",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:67:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 67",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "LORMONT Buttinière",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "67",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:469:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 69",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "AMBARES Max Linder",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "AMBARES Quinsus",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "69",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:70:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 70",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "EYSINES Lycée Charles Péguy",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Gambetta-Mériadeck",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "70",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:71:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 71",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "LE TAILLAN Lycée Sud Médoc",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "MERIGNAC Barbusse",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "71",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:72:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 72",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "BRUGES Zone de Fret / Gare de Bruges",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "LE HAILLAN Collège Emile Zola",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "72",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:73:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 73",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "LE BOUSCAT Hippodrome",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BEGLES Rives d'Arcins",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "73",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:74:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 74",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "GRADIGNAN Stade Ornon",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "MERIGNAC Fontaine d'Arlac",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "74",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:75:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 75",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Mairie de Bruges",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Brandenburg",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "75",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:76:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 76",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "PAREMPUYRE Landegrand",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Brandenburg",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "76",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:77:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 77",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "PESSAC Candau",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "PESSAC Bougnard",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "77",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:78:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 78",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "PESSAC Toctoucau",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "MERIGNAC Fontaine d'Arlac / PESSAC Centre",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "78",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:80:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 80",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "GRADIGNAN Stade Ornon",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX République",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "80",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:82:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 82",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "LE BOUSCAT Hôpital Suburbain",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Patinoire",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "82",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:83:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 83",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "ST AUBIN Pinsoles",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "EYSINES Cantinolle",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "83",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:84:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 84",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "ST MEDARD ZA Picot",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "LE HAILLAN Rostand",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "84",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:85:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 85",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "BEGLES Salengro",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "VILLENAVE Collège Chambéry",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "85",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:87:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 87",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "VILLENAVE Piscine Chambéry",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "PESSAC Centre",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "87",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:89:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Locale 89",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "VILLENAVE Pyrénées",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BEGLES Lycée Václav Havel",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "89",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:97:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Ligne 97 (HLP)",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "97",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:100:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 100",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "100",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:101:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 101",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "101",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:102:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 102",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "102",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:103:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 103",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "103",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:104:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 104",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "104",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:105:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 105",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "105",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:106:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 106",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "106",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:107:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 107",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "107",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:108:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 108",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "108",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:109:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 109",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "109",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:110:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 110",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "110",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:111:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 111",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "111",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:112:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 112",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "112",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:113:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 113",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "113",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:114:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 114",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "114",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:115:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 115",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "115",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:116:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 116",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "116",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:117:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 117",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "117",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:118:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 118",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "118",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:119:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 119",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "119",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:120:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 120",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "120",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:121:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 121",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "121",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:122:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 122",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "122",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:123:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 123",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "123",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:124:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 124",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "124",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:125:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 125",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "125",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:126:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 126",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "126",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:159:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Bus Relais A",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "159",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:160:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Bus Relais B",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "160",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:161:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Bus Relais C",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "161",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:162:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Bus Relais D",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "162",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:200:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 200",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "200",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:201:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 201",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "201",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:202:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 202",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "202",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:203:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 203",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "203",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:204:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 204",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "204",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:205:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 205",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "205",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:206:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 206",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "206",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:207:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 207",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "207",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:208:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 208",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "208",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:209:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 209",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "209",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:210:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 210",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "210",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:211:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 211",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "211",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:212:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 212",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "212",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:213:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 213",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "213",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:214:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 214",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "214",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:215:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 215",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "215",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:216:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 216",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "216",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:217:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 217",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "217",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:218:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 218",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "218",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:300:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 300",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "300",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:301:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 301",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "301",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:302:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 302",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "302",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:303:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 303",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "303",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:304:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 304",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "304",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:305:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 305",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "305",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:306:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 306",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "306",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:307:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 307",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "307",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:308:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 308",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "308",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:400:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 400",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "400",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:401:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 401",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "401",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:402:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 402",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "402",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:403:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 403",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "403",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:404:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 404",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "404",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:405:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 405",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "405",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:406:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Tram 406",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "406",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:760:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Bus Relais B",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "760",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:761:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Bus Relais C",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "761",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:762:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Bus Relais D",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "762",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:763:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Bus Relais E",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "763",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:764:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Bus Relais F",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [],
+          "LineCode": {
+            "value": "764",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:951:LOC"
+          },
+          "LineName": [
+            {
+              "value": "LE BATO 1",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "LORMONT Bas",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Cité du Vin",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "951",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:952:LOC"
+          },
+          "LineName": [
+            {
+              "value": "LE BATO 2",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Hangars",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Stalingrad",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "952",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:953:LOC"
+          },
+          "LineName": [
+            {
+              "value": "LE BATO 3",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "BEGLES Port Garonne",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Benauge",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "953",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:19:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Navette Arena",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "ARENA / BORDEAUX Gare St Jean / FLOIRAC Arena / GARE ST JEAN",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "ARENA / BORDEAUX STALINGRAD / BORDEAUX Stalingrad / FLOIRAC Arena",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "Arena",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:568:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Flex' Artigues",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "LORMONT Buttinière",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "Artigues",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:59:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Tram A",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Fontaine d'Arlac / Hôpital Pellegrin / Le Haillan Rostand",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Cenon Gare / La Gardette / Thiers Benauge",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "A",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:759:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Bus Relais A",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Buttiniére / Meriadeck",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Dravemont / Floirac Dravemont / La Gardette",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "Bus A",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:60:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Tram B",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Berges de la Garonne / Claveau / La Cité du Vin / Quinconces",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "France Alouette / Montaigne Montesquieu / Pessac Centre",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "B",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:61:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Tram C",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Parc des Expositions",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Les Pyrénées",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "C",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:62:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Tram D",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Cantinolle / Hippodrome",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Carle Vernet",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "D",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:163:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Tram E",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Gare de Blanquefort",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Floirac Dravemont",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "E",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:164:LOC"
+          },
+          "LineName": [
+            {
+              "value": "Tram F",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Mérignac Aéroport",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Gare de Bègles",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "F",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:901:LOC"
+          },
+          "LineName": [
+            {
+              "value": "BUS EXPRESS G",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "ST AUBIN Villepreux / ST MEDARD Issac",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX MECA",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "G",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:911:LOC"
+          },
+          "LineName": [
+            {
+              "value": "BUS EXPRESS H1",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "CENON Gare",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "H1",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:912:LOC"
+          },
+          "LineName": [
+            {
+              "value": "BUS EXPRESS H2",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Cenon Gare",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "H2",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:58:LOC"
+          },
+          "LineName": [
+            {
+              "value": "TBNight N1",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "GRADIGNAN Village 5",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "BORDEAUX Base sous-marine",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "N1",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:502:LOC"
+          },
+          "LineName": [
+            {
+              "value": "TBNight N2",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Barrière du Médoc (bd Pierre 1er)",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "N2",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:503:LOC"
+          },
+          "LineName": [
+            {
+              "value": "TBNight N3",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Barrière Judaïque",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "N3",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:504:LOC"
+          },
+          "LineName": [
+            {
+              "value": "TBNight N4",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Campeyraut",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "N4",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:505:LOC"
+          },
+          "LineName": [
+            {
+              "value": "TBNight N5",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Cité Numérique",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "N5",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:506:LOC"
+          },
+          "LineName": [
+            {
+              "value": "TBNight N6",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Galin Terminus",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "N6",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:507:LOC"
+          },
+          "LineName": [
+            {
+              "value": "TBNight N7",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Place des 2 Villes (vers Rocade)",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "N7",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:501:LOC"
+          },
+          "LineName": [
+            {
+              "value": "TBNight N8",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Les Aubiers",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "N8",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:810:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S10",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Lycée Sud Médoc",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Quatre Lagunes",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S10",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:811:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S11",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Andrée Chédid",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Avenue du Haillan",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S11",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:813:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S13",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Hastignan",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Ambroise Paré",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S13",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:814:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S14",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Hastignan",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Julien",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S14",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:815:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S15",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège F. Mauriac",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Place Corbiac",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S15",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:816:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S16",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège F. Mauriac",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Villagexpo",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S16",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:817:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S17",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Andrée Chédid",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Mazeau",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S17",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:819:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S19",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège du Taillan",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Duragnes",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S19",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:801:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S01",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Jean Jaurès",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Fontderode",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S1",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:821:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S21",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Lycée Sud Médoc",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Parc Sainte-Christine",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S21",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:822:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S22",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Lycée Sud Médoc",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Foin",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S22",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:824:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S24",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Manon Cormier",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Frachon",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S24",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:825:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S25",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Simone Veil",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Saint-Exupéry",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S25",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:826:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S26",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Simone Veil",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Fort Lajard",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S26",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:827:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S27",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Allende",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Fort Lajard",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S27",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:828:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S28",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Iris",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Parabelle (arrêt de Descente)",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S28",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:829:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S29",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Claude Massé",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Parabelle (arrêt de Descente)",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S29",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:802:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S02",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Jean Jaurès",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Fontderode",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S2",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:830:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S30",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Iris",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Belle Rive",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S30",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:833:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S33",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Les Eyquems",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Rue de Lyon",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S33",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:834:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S34",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Les Eyquems",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Bazin",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S34",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:835:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S35",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Les Eyquems",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Fontaine",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S35",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:836:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S36",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Les Eyquems",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Bellonte",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S36",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:837:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S37",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège de Bourran",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Vallon",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S37",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:838:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S38",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Noës",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Cartier",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S38",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:839:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S39",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Noës",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Guilbaud",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S39",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:803:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S03",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Jean Jaurès",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Parc du Peyrou",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S3",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:840:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S40",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège F. Mitterrand",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Lucildo",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S40",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:842:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S42",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Alouette",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Hameaux de l'Alouette",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S42",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:843:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S43",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Alouette",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Domaniales du Golf",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S43",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:844:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S44",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Alouette",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Petit Gazinet",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S44",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:845:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S45",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Alouette",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Fauvettes",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S45",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:846:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S46",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Alouette",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Cartier",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S46",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:847:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S47",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Henri Brisson",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Stade Suzon",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S47",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:848:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S48",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Niki de Saint Phalle",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Pas de la Côte",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S48",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:849:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S49",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Niki de Saint Phalle",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Les Finances",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S49",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:804:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S04",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Berthelot",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Noutary",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S4",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:850:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S50",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Niki de Saint Phalle",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Coin",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S50",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:853:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S53",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Lycée Daguin",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Les Pins",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S53",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:854:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S54",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège A. Mauguin",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Primevères",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S54",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:855:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S55",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Lycée des Graves (Parking Lycée)",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Primevères",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S55",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:856:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S56",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Lycée Daguin",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Souge",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S56",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:858:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S58",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Lycée du Bâtiment",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Landegrand",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S58",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:859:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S59",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Les Eyquems",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Campana",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S59",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:805:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S05",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège N. Mandela",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "La Belle Etoile",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S5",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:860:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S60",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Les Eyquems",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Happy Parc",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S60",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:864:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S64",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Lycée Daguin",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Girard",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S64",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:807:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S07",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège Lapierre",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Palombes",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S7",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:808:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S08",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Collège L. de Vinci",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Genêts",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S8",
+            "lang": "fr"
+          }
+        },
+        {
+          "LineRef": {
+            "value": "bordeaux:Line:809:LOC"
+          },
+          "LineName": [
+            {
+              "value": "SCODI S09",
+              "lang": "fr"
+            }
+          ],
+          "Destinations": [
+            {
+              "PlaceName": [
+                {
+                  "value": "Lycée Sud Médoc",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "0"
+              }
+            },
+            {
+              "PlaceName": [
+                {
+                  "value": "Castelnau",
+                  "lang": "fr"
+                }
+              ],
+              "DirectionRef": {
+                "value": "1"
+              }
+            }
+          ],
+          "LineCode": {
+            "value": "S9",
+            "lang": "fr"
+          }
+        }
+      ]
+    }
+  }
+}
