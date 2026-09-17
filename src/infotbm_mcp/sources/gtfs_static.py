@@ -1,0 +1,722 @@
+"""Query layer over the GTFS static cache.
+
+Every public function here reads from :mod:`infotbm_mcp.db.schema` tables and
+returns typed models from :mod:`infotbm_mcp.models`; nothing here knows
+anything about MCP, and none of it triggers a download or an import (that is
+:func:`infotbm_mcp.db.loader.ensure_ready`'s job, expected to run before
+these functions are called).
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from datetime import date as DateType
+
+import sqlalchemy as sa
+from sqlalchemy.engine import Engine
+
+from infotbm_mcp.db import schema
+from infotbm_mcp.db.search import search_stops_by_name
+from infotbm_mcp.models import ROUTE_TYPE_TO_MODE, Line, ScheduledDeparture, Stop, TransportMode
+
+#: Mean Earth radius, in metres, used by the haversine distance calculation.
+_EARTH_RADIUS_M = 6_371_000.0
+#: GTFS calendar.txt weekday columns, indexed by datetime.date.weekday() (0=Monday).
+_WEEKDAY_COLUMNS = (
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+)
+
+
+def find_stops(
+    engine: Engine,
+    query: str | None = None,
+    lat: float | None = None,
+    lon: float | None = None,
+    radius_m: float = 1000.0,
+    limit: int = 10,
+) -> list[Stop]:
+    """Find stops by name or by proximity to a point.
+
+    Exactly one search mode is used per call: `query` takes priority when
+    given, otherwise `lat`/`lon` must both be provided.
+
+    Parameters
+    ----------
+    engine : sqlalchemy.engine.Engine
+        Database holding the imported GTFS cache.
+    query : str or None, default None
+        Free-text stop name or code, matched accent- and case-insensitively
+        (see :mod:`infotbm_mcp.db.search`).
+    lat : float or None, default None
+        Latitude of the search point, in decimal degrees (WGS84).
+    lon : float or None, default None
+        Longitude of the search point, in decimal degrees (WGS84).
+    radius_m : float, default 1000.0
+        Search radius in metres, used only for a proximity search.
+    limit : int, default 10
+        Maximum number of stops returned.
+
+    Returns
+    -------
+    list[Stop]
+        Matching stops. For a name search, ordered by relevance (best match
+        first). For a proximity search, ordered by distance and with
+        :attr:`Stop.distance_m` filled in.
+
+    Raises
+    ------
+    ValueError
+        If neither `query` nor both `lat` and `lon` are given.
+    """
+    if query:
+        stop_ids = search_stops_by_name(engine, query, limit=limit)
+        if not stop_ids:
+            return []
+        rows_by_id = {row["stop_id"]: row for row in _fetch_stops_by_id(engine, stop_ids)}
+        # search_stops_by_name already ranks by relevance; preserve that order.
+        return [_row_to_stop(rows_by_id[sid]) for sid in stop_ids if sid in rows_by_id]
+
+    if lat is not None and lon is not None:
+        return _find_stops_near(engine, lat, lon, radius_m, limit)
+
+    raise ValueError("find_stops requires either 'query' or both 'lat' and 'lon'")
+
+
+def _fetch_stops_by_id(engine: Engine, stop_ids: Sequence[str]) -> list[Mapping]:
+    """Fetch full stop rows for a set of stop_id values.
+
+    Parameters
+    ----------
+    engine : sqlalchemy.engine.Engine
+        Database holding the imported GTFS cache.
+    stop_ids : Sequence[str]
+        stop_id values to fetch.
+
+    Returns
+    -------
+    list[Mapping]
+        One row mapping per matching stop_id, in no particular order.
+    """
+    statement = sa.select(
+        schema.stops.c.stop_id,
+        schema.stops.c.stop_name,
+        schema.stops.c.stop_code,
+        schema.stops.c.stop_lat,
+        schema.stops.c.stop_lon,
+        schema.stops.c.location_type,
+        schema.stops.c.parent_station,
+    ).where(schema.stops.c.stop_id.in_(stop_ids))
+    with engine.connect() as conn:
+        return list(conn.execute(statement).mappings())
+
+
+def _find_stops_near(
+    engine: Engine, lat: float, lon: float, radius_m: float, limit: int
+) -> list[Stop]:
+    """Find stops within a radius of a point, sorted by distance.
+
+    A bounding box is applied in SQL first (cheap, index-friendly, and
+    generous enough to never miss a candidate), then exact great-circle
+    distance is computed in Python and used both to filter to `radius_m` and
+    to sort the final result.
+
+    Parameters
+    ----------
+    engine : sqlalchemy.engine.Engine
+        Database holding the imported GTFS cache.
+    lat : float
+        Latitude of the search point, in decimal degrees.
+    lon : float
+        Longitude of the search point, in decimal degrees.
+    radius_m : float
+        Search radius in metres.
+    limit : int
+        Maximum number of stops returned.
+
+    Returns
+    -------
+    list[Stop]
+        Stops within `radius_m` of the point, nearest first, with
+        :attr:`Stop.distance_m` set.
+    """
+    # 1 degree of latitude is ~111km everywhere; 1 degree of longitude
+    # shrinks with cos(latitude). Clamping cos(lat) keeps the box finite near
+    # the poles, though Bordeaux is nowhere near them.
+    lat_delta = radius_m / 111_000.0
+    lon_delta = radius_m / (111_000.0 * max(math.cos(math.radians(lat)), 0.01))
+
+    statement = sa.select(
+        schema.stops.c.stop_id,
+        schema.stops.c.stop_name,
+        schema.stops.c.stop_code,
+        schema.stops.c.stop_lat,
+        schema.stops.c.stop_lon,
+        schema.stops.c.location_type,
+        schema.stops.c.parent_station,
+    ).where(
+        schema.stops.c.stop_lat.is_not(None),
+        schema.stops.c.stop_lon.is_not(None),
+        schema.stops.c.stop_lat.between(lat - lat_delta, lat + lat_delta),
+        schema.stops.c.stop_lon.between(lon - lon_delta, lon + lon_delta),
+    )
+    with engine.connect() as conn:
+        candidates = conn.execute(statement).mappings().all()
+
+    within_radius = []
+    for row in candidates:
+        distance = _haversine_m(lat, lon, row["stop_lat"], row["stop_lon"])
+        if distance <= radius_m:
+            within_radius.append((distance, row))
+    within_radius.sort(key=lambda pair: pair[0])
+
+    return [_row_to_stop(row, distance_m=distance) for distance, row in within_radius[:limit]]
+
+
+def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Compute the great-circle distance between two WGS84 points.
+
+    Parameters
+    ----------
+    lat1, lon1 : float
+        Latitude and longitude of the first point, in decimal degrees.
+    lat2, lon2 : float
+        Latitude and longitude of the second point, in decimal degrees.
+
+    Returns
+    -------
+    float
+        Distance between the two points, in metres.
+    """
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    delta_phi = math.radians(lat2 - lat1)
+    delta_lambda = math.radians(lon2 - lon1)
+    a = (
+        math.sin(delta_phi / 2) ** 2
+        + math.cos(phi1) * math.cos(phi2) * math.sin(delta_lambda / 2) ** 2
+    )
+    return 2 * _EARTH_RADIUS_M * math.asin(math.sqrt(a))
+
+
+def _row_to_stop(row: Mapping, distance_m: float | None = None) -> Stop:
+    """Convert a ``stops`` row mapping into a :class:`Stop` model.
+
+    Parameters
+    ----------
+    row : Mapping
+        Row with at least ``stop_id``, ``stop_name``, ``stop_code``,
+        ``stop_lat``, ``stop_lon``, ``location_type`` and ``parent_station``.
+    distance_m : float or None, default None
+        Distance from a searched point, when this came from a proximity
+        search.
+
+    Returns
+    -------
+    Stop
+        The corresponding model instance.
+    """
+    return Stop(
+        id=row["stop_id"],
+        name=row["stop_name"],
+        code=row["stop_code"],
+        lat=row["stop_lat"],
+        lon=row["stop_lon"],
+        is_station=row["location_type"] == 1,
+        parent_station=row["parent_station"],
+        distance_m=distance_m,
+    )
+
+
+def list_lines(engine: Engine, mode: TransportMode | None = None) -> list[Line]:
+    """List commercial lines of the network, optionally filtered by mode.
+
+    Parameters
+    ----------
+    engine : sqlalchemy.engine.Engine
+        Database holding the imported GTFS cache.
+    mode : TransportMode or None, default None
+        When given, only lines of this mode (bus, tram, boat) are returned.
+
+    Returns
+    -------
+    list[Line]
+        Lines sorted the way riders expect: numeric short names in numeric
+        order first (1, 2, ..., 11), then alphabetic ones (A, B, C, ...).
+    """
+    statement = sa.select(
+        schema.routes.c.route_id,
+        schema.routes.c.route_short_name,
+        schema.routes.c.route_long_name,
+        schema.routes.c.route_type,
+        schema.routes.c.route_color,
+    )
+    with engine.connect() as conn:
+        rows = conn.execute(statement).mappings().all()
+
+    lines = []
+    for row in rows:
+        line_mode = ROUTE_TYPE_TO_MODE.get(row["route_type"], TransportMode.UNKNOWN)
+        if mode is not None and line_mode != mode:
+            continue
+        lines.append(
+            Line(
+                id=row["route_id"],
+                name=row["route_short_name"] or row["route_id"],
+                long_name=row["route_long_name"],
+                mode=line_mode,
+                color=row["route_color"],
+            )
+        )
+    lines.sort(key=_line_sort_key)
+    return lines
+
+
+def _line_sort_key(line: Line) -> tuple[int, int, str]:
+    """Build a natural sort key for a line's short name.
+
+    Parameters
+    ----------
+    line : Line
+        Line to compute a sort key for.
+
+    Returns
+    -------
+    tuple[int, int, str]
+        Numeric short names sort before alphabetic ones, then by their
+        integer value; alphabetic short names sort alphabetically.
+    """
+    if line.name.isdigit():
+        return (0, int(line.name), "")
+    return (1, 0, line.name)
+
+
+def _resolve_route_id(engine: Engine, line: str) -> str | None:
+    """Resolve a line reference to its GTFS ``route_id``.
+
+    Accepts either a ``route_id`` or a ``route_short_name`` (for example
+    ``"60"`` or ``"B"`` both resolve to Bordeaux's tram B).
+
+    Parameters
+    ----------
+    engine : sqlalchemy.engine.Engine
+        Database holding the imported GTFS cache.
+    line : str
+        A ``route_id`` or a ``route_short_name``.
+
+    Returns
+    -------
+    str or None
+        The matching ``route_id``, or ``None`` if `line` matches neither.
+    """
+    with engine.connect() as conn:
+        row = conn.execute(
+            sa.select(schema.routes.c.route_id).where(schema.routes.c.route_id == line)
+        ).first()
+        if row is not None:
+            return row[0]
+
+        row = conn.execute(
+            sa.select(schema.routes.c.route_id).where(schema.routes.c.route_short_name == line)
+        ).first()
+        return row[0] if row is not None else None
+
+
+def line_stops(
+    engine: Engine, line: str, direction_id: int | None = None
+) -> dict[int, list[Stop]]:
+    """List a line's stops in order, grouped by direction.
+
+    A line can vary its stop pattern from trip to trip (branches, partial
+    runs); the trip serving the most stops is used as the representative
+    pattern for each direction, which is a good stand-in for "the line's
+    stops" in the common case of a simple back-and-forth line.
+
+    Parameters
+    ----------
+    engine : sqlalchemy.engine.Engine
+        Database holding the imported GTFS cache.
+    line : str
+        A ``route_id`` or a ``route_short_name`` (see :func:`_resolve_route_id`).
+    direction_id : int or None, default None
+        When given, only that GTFS direction (0 or 1) is returned.
+
+    Returns
+    -------
+    dict[int, list[Stop]]
+        Mapping of ``direction_id`` to its ordered stops, first to last.
+        Only directions actually present in the feed (and matching
+        `direction_id`, if given) are included.
+
+    Raises
+    ------
+    ValueError
+        If `line` matches neither a ``route_id`` nor a ``route_short_name``.
+    """
+    route_id = _resolve_route_id(engine, line)
+    if route_id is None:
+        raise ValueError(f"No line found matching route_id or short_name {line!r}")
+
+    with engine.connect() as conn:
+        direction_rows = conn.execute(
+            sa.select(schema.trips.c.direction_id)
+            .where(schema.trips.c.route_id == route_id)
+            .distinct()
+        ).all()
+    directions = sorted({row[0] for row in direction_rows if row[0] is not None})
+    if direction_id is not None:
+        directions = [d for d in directions if d == direction_id]
+
+    result: dict[int, list[Stop]] = {}
+    for direction in directions:
+        trip_id = _representative_trip(engine, route_id, direction)
+        if trip_id is not None:
+            result[direction] = _ordered_stops_for_trip(engine, trip_id)
+    return result
+
+
+def _representative_trip(engine: Engine, route_id: str, direction: int) -> str | None:
+    """Pick the trip with the most stops for a route and direction.
+
+    Parameters
+    ----------
+    engine : sqlalchemy.engine.Engine
+        Database holding the imported GTFS cache.
+    route_id : str
+        GTFS ``route_id``.
+    direction : int
+        GTFS ``direction_id`` (0 or 1).
+
+    Returns
+    -------
+    str or None
+        The ``trip_id`` with the highest stop count for this route and
+        direction, or ``None`` if there is no such trip.
+    """
+    statement = (
+        sa.select(schema.stop_times.c.trip_id, sa.func.count().label("stop_count"))
+        .select_from(
+            schema.stop_times.join(
+                schema.trips, schema.trips.c.trip_id == schema.stop_times.c.trip_id
+            )
+        )
+        .where(schema.trips.c.route_id == route_id, schema.trips.c.direction_id == direction)
+        .group_by(schema.stop_times.c.trip_id)
+        .order_by(sa.desc("stop_count"))
+        .limit(1)
+    )
+    with engine.connect() as conn:
+        row = conn.execute(statement).first()
+    return row[0] if row is not None else None
+
+
+def _ordered_stops_for_trip(engine: Engine, trip_id: str) -> list[Stop]:
+    """List a trip's stops in GTFS ``stop_sequence`` order.
+
+    Parameters
+    ----------
+    engine : sqlalchemy.engine.Engine
+        Database holding the imported GTFS cache.
+    trip_id : str
+        GTFS ``trip_id``.
+
+    Returns
+    -------
+    list[Stop]
+        Stops served by this trip, first to last.
+    """
+    statement = (
+        sa.select(
+            schema.stops.c.stop_id,
+            schema.stops.c.stop_name,
+            schema.stops.c.stop_code,
+            schema.stops.c.stop_lat,
+            schema.stops.c.stop_lon,
+            schema.stops.c.location_type,
+            schema.stops.c.parent_station,
+        )
+        .select_from(
+            schema.stop_times.join(
+                schema.stops, schema.stops.c.stop_id == schema.stop_times.c.stop_id
+            )
+        )
+        .where(schema.stop_times.c.trip_id == trip_id)
+        .order_by(schema.stop_times.c.stop_sequence)
+    )
+    with engine.connect() as conn:
+        rows = conn.execute(statement).mappings().all()
+    return [_row_to_stop(row) for row in rows]
+
+
+def _stop_ids_in_scope(engine: Engine, stop_id: str) -> list[str]:
+    """Expand a stop reference to the platform stop_ids to query.
+
+    A parent station (``location_type == 1``) has no ``stop_times`` rows of
+    its own in GTFS; vehicles stop at its child platforms instead, so this
+    expands a parent station to its children. A plain stop or platform is
+    returned as-is.
+
+    Parameters
+    ----------
+    engine : sqlalchemy.engine.Engine
+        Database holding the imported GTFS cache.
+    stop_id : str
+        A ``stop_id``, platform or parent station.
+
+    Returns
+    -------
+    list[str]
+        ``[stop_id]`` for a platform, or the list of child platform
+        stop_ids for a parent station (falling back to ``[stop_id]`` if the
+        station, unusually, has no children on file).
+
+    Raises
+    ------
+    ValueError
+        If `stop_id` does not exist in the cache.
+    """
+    with engine.connect() as conn:
+        row = conn.execute(
+            sa.select(schema.stops.c.location_type).where(schema.stops.c.stop_id == stop_id)
+        ).first()
+        if row is None:
+            raise ValueError(f"Unknown stop_id {stop_id!r}")
+
+        if row[0] == 1:
+            children = conn.execute(
+                sa.select(schema.stops.c.stop_id).where(
+                    schema.stops.c.parent_station == stop_id
+                )
+            ).all()
+            child_ids = [child[0] for child in children]
+            return child_ids or [stop_id]
+
+    return [stop_id]
+
+
+def _active_service_ids(engine: Engine, service_date: DateType) -> set[str]:
+    """Resolve which GTFS ``service_id`` values run on a given date.
+
+    Combines the weekly pattern in ``calendar`` with the per-date exceptions
+    in ``calendar_dates`` (``exception_type`` 1 adds a service on that date,
+    2 removes it), exactly as the GTFS specification requires.
+
+    Parameters
+    ----------
+    engine : sqlalchemy.engine.Engine
+        Database holding the imported GTFS cache.
+    service_date : datetime.date
+        Calendar date to resolve.
+
+    Returns
+    -------
+    set[str]
+        Active ``service_id`` values for `service_date`.
+    """
+    date_str = service_date.strftime("%Y%m%d")
+    weekday_column = schema.calendar.c[_WEEKDAY_COLUMNS[service_date.weekday()]]
+
+    with engine.connect() as conn:
+        base = conn.execute(
+            sa.select(schema.calendar.c.service_id).where(
+                schema.calendar.c.start_date <= date_str,
+                schema.calendar.c.end_date >= date_str,
+                weekday_column == 1,
+            )
+        ).all()
+        added = conn.execute(
+            sa.select(schema.calendar_dates.c.service_id).where(
+                schema.calendar_dates.c.date == date_str,
+                schema.calendar_dates.c.exception_type == 1,
+            )
+        ).all()
+        removed = conn.execute(
+            sa.select(schema.calendar_dates.c.service_id).where(
+                schema.calendar_dates.c.date == date_str,
+                schema.calendar_dates.c.exception_type == 2,
+            )
+        ).all()
+
+    active = {row[0] for row in base}
+    active |= {row[0] for row in added}
+    active -= {row[0] for row in removed}
+    return active
+
+
+def timetable(
+    engine: Engine,
+    stop_id: str,
+    date: DateType,
+    line: str | None = None,
+    limit: int | None = None,
+) -> list[ScheduledDeparture]:
+    """List theoretical departures at a stop on a given date.
+
+    If `stop_id` is a parent station, its child platforms' departures are
+    included, so callers do not need to know which physical platform a rider
+    will actually board from.
+
+    Parameters
+    ----------
+    engine : sqlalchemy.engine.Engine
+        Database holding the imported GTFS cache.
+    stop_id : str
+        A ``stop_id``, platform or parent station.
+    date : datetime.date
+        Service date to query.
+    line : str or None, default None
+        When given, restricts results to this line (``route_id`` or
+        ``route_short_name``, see :func:`_resolve_route_id`).
+    limit : int or None, default None
+        Maximum number of departures returned, earliest first. ``None``
+        returns every departure of the day.
+
+    Returns
+    -------
+    list[ScheduledDeparture]
+        Departures ordered by ``departure_time`` ascending. GTFS extended
+        times (past ``24:00:00``, for night service) sort correctly last,
+        since the underlying column is zero-padded text.
+
+    Raises
+    ------
+    ValueError
+        If `stop_id` does not exist, or `line` is given but matches neither
+        a ``route_id`` nor a ``route_short_name``.
+    """
+    stop_ids = _stop_ids_in_scope(engine, stop_id)
+    active_services = _active_service_ids(engine, date)
+    if not active_services:
+        return []
+
+    route_id = None
+    if line is not None:
+        route_id = _resolve_route_id(engine, line)
+        if route_id is None:
+            raise ValueError(f"No line found matching route_id or short_name {line!r}")
+
+    statement = (
+        sa.select(
+            schema.stop_times.c.departure_time,
+            schema.stop_times.c.trip_id,
+            schema.trips.c.trip_headsign,
+            schema.trips.c.route_id,
+            schema.routes.c.route_short_name,
+            schema.routes.c.route_type,
+        )
+        .select_from(
+            schema.stop_times.join(
+                schema.trips, schema.trips.c.trip_id == schema.stop_times.c.trip_id
+            ).join(schema.routes, schema.routes.c.route_id == schema.trips.c.route_id)
+        )
+        .where(
+            schema.stop_times.c.stop_id.in_(stop_ids),
+            schema.trips.c.service_id.in_(active_services),
+        )
+        .order_by(schema.stop_times.c.departure_time)
+    )
+    if route_id is not None:
+        statement = statement.where(schema.trips.c.route_id == route_id)
+    if limit is not None:
+        statement = statement.limit(limit)
+
+    with engine.connect() as conn:
+        rows = conn.execute(statement).mappings().all()
+
+    service_date_iso = date.isoformat()
+    return [
+        ScheduledDeparture(
+            line_name=row["route_short_name"] or row["route_id"],
+            line_id=row["route_id"],
+            mode=ROUTE_TYPE_TO_MODE.get(row["route_type"], TransportMode.UNKNOWN),
+            destination=row["trip_headsign"],
+            departure_time=row["departure_time"],
+            service_date=service_date_iso,
+            trip_id=row["trip_id"],
+        )
+        for row in rows
+    ]
+
+
+def first_last_departure(
+    engine: Engine, stop_id: str, date: DateType, line: str | None = None
+) -> tuple[ScheduledDeparture | None, ScheduledDeparture | None]:
+    """Return the first and last theoretical departures of a day at a stop.
+
+    Reuses :func:`timetable`, which already orders departures correctly
+    across the midnight boundary (a ``24:08:51`` departure is correctly
+    treated as later than ``23:50:00`` on the same service day).
+
+    Parameters
+    ----------
+    engine : sqlalchemy.engine.Engine
+        Database holding the imported GTFS cache.
+    stop_id : str
+        A ``stop_id``, platform or parent station.
+    date : datetime.date
+        Service date to query.
+    line : str or None, default None
+        When given, restricts results to this line (``route_id`` or
+        ``route_short_name``).
+
+    Returns
+    -------
+    tuple[ScheduledDeparture or None, ScheduledDeparture or None]
+        ``(first, last)`` departures of the day, or ``(None, None)`` if
+        nothing runs that day (no active service, or no service on `line`
+        at this stop).
+
+    Raises
+    ------
+    ValueError
+        If `stop_id` does not exist, or `line` is given but matches neither
+        a ``route_id`` nor a ``route_short_name``.
+    """
+    departures = timetable(engine, stop_id, date, line=line, limit=None)
+    if not departures:
+        return None, None
+    return departures[0], departures[-1]
+
+
+def feed_info(engine: Engine) -> dict:
+    """Return the imported feed's version, validity and cache size.
+
+    Parameters
+    ----------
+    engine : sqlalchemy.engine.Engine
+        Database holding the imported GTFS cache.
+
+    Returns
+    -------
+    dict
+        Keys ``feed_version``, ``feed_start_date``, ``feed_end_date``,
+        ``imported_at``, ``stop_count`` and ``route_count``. The first four
+        are ``None`` when no import has happened yet.
+    """
+    with engine.connect() as conn:
+        meta_row = conn.execute(
+            sa.select(
+                schema.feed_meta.c.feed_version,
+                schema.feed_meta.c.feed_start_date,
+                schema.feed_meta.c.feed_end_date,
+                schema.feed_meta.c.imported_at,
+            ).where(schema.feed_meta.c.id == 1)
+        ).mappings().first()
+        stop_count = conn.execute(sa.select(sa.func.count()).select_from(schema.stops)).scalar()
+        route_count = conn.execute(
+            sa.select(sa.func.count()).select_from(schema.routes)
+        ).scalar()
+
+    return {
+        "feed_version": meta_row["feed_version"] if meta_row else None,
+        "feed_start_date": meta_row["feed_start_date"] if meta_row else None,
+        "feed_end_date": meta_row["feed_end_date"] if meta_row else None,
+        "imported_at": meta_row["imported_at"] if meta_row else None,
+        "stop_count": stop_count,
+        "route_count": route_count,
+    }
