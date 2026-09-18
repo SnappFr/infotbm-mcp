@@ -21,8 +21,6 @@ import sqlalchemy as sa
 from infotbm_mcp.config import Settings
 from infotbm_mcp.db import loader, schema
 
-from .conftest import reset_stop_times_index_registry
-
 # Base URL every GTFS static request (HEAD or GET) resolves to, apiKey
 # stripped: respx matches this against incoming requests regardless of their
 # query string, so registering the bare URL covers every apiKey value.
@@ -120,11 +118,12 @@ def engine(tmp_path: Path):
     File-backed (not ``:memory:``) so :func:`loader.download_gtfs`-adjacent
     tests and this engine never accidentally share state, and so the engine
     can be reopened as :func:`sqlalchemy.create_engine` would in production.
-    ``reset_stop_times_index_registry`` mirrors ``test_db_backends.py``: the
-    shared ``schema.stop_times`` table would otherwise accumulate duplicate
-    index objects across the many engines this file builds.
+
+    Yields
+    ------
+    sqlalchemy.engine.Engine
+        An engine pointing at an empty database file.
     """
-    reset_stop_times_index_registry()
     eng = sa.create_engine(f"sqlite+pysqlite:///{tmp_path / 'gtfs.sqlite'}", future=True)
     yield eng
     eng.dispose()

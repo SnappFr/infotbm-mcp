@@ -76,6 +76,8 @@ def test_schema_creation_and_midnight_ordering_match_across_backends(
         # Start from a clean slate: these containers are reused between runs,
         # so a leftover table from an earlier run would skew the counts.
         schema.metadata.drop_all(engine, tables=schema.CORE_TABLES, checkfirst=True)
+        # three engines in a row, and schema.create_indexes() needs this
+        # between each one.
 
         schema.create_core_tables(engine)
         populate_mini_gtfs(engine)
