@@ -164,3 +164,52 @@ class TestListLines:
         out = await _call("list_lines", mode="tram")
         assert "Bus" not in out
         assert "Tram" in out
+
+
+class TestPrompts:
+    """The prompt templates must be registered and render without any I/O."""
+
+    async def test_every_prompt_is_listed(self):
+        """All five templates are advertised, each with a description."""
+        async with Client(server.mcp) as client:
+            prompts = await client.list_prompts()
+        names = {prompt.name for prompt in prompts}
+        assert names == {
+            "departures_brief",
+            "last_service",
+            "line_status",
+            "around_here",
+            "plan_route",
+        }
+        assert all(prompt.description for prompt in prompts)
+
+    async def test_optional_arguments_are_optional(self):
+        """A prompt with only its mandatory argument still renders."""
+        async with Client(server.mcp) as client:
+            result = await client.get_prompt("departures_brief", {"stop": "Quinconces"})
+        text = result.messages[0].content.text
+        assert "Quinconces" in text
+        assert "next_departures" in text
+
+    async def test_arguments_reach_the_template(self):
+        """Every argument given is woven into the rendered text."""
+        async with Client(server.mcp) as client:
+            result = await client.get_prompt(
+                "last_service",
+                {"stop": "Quinconces", "direction": "Pessac", "line": "B"},
+            )
+        text = result.messages[0].content.text
+        assert "Quinconces" in text
+        assert "Pessac" in text
+        assert "line B" in text
+
+    async def test_rendering_touches_no_engine(self, monkeypatch):
+        """Fetching a prompt never triggers the GTFS import."""
+
+        async def _explode() -> None:
+            raise AssertionError("a prompt must not open the database")
+
+        monkeypatch.setattr(server, "get_engine", _explode)
+        async with Client(server.mcp) as client:
+            result = await client.get_prompt("plan_route", {"origin": "A", "destination": "B"})
+        assert "line_stops" in result.messages[0].content.text

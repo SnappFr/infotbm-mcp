@@ -39,6 +39,7 @@ from .formatting import (
     format_vehicles,
 )
 from .models import Departure, FeedHealth, FeedStatus, TransportMode, VehiclePosition
+from .prompts import register_prompts
 from .resolve import StopGroup, mode_lookup, stop_group
 from .sources import gtfs_rt, gtfs_static, saeiv, siri
 
@@ -53,6 +54,11 @@ mcp = FastMCP(
         "times. All times are Europe/Paris."
     ),
 )
+
+# Prompts live in their own module because they are plain text templates with
+# no wiring of their own; keeping them here would double the length of the
+# file for no benefit.
+register_prompts(mcp)
 
 _settings: Settings | None = None
 _engine: Engine | None = None
