@@ -2,216 +2,272 @@
 
 ![Python](https://img.shields.io/badge/Python-3.12+-blue?logo=python&logoColor=white)
 ![FastMCP](https://img.shields.io/badge/FastMCP-2.0-orange)
-![License](https://img.shields.io/badge/License-MIT-green)
-![uv](https://img.shields.io/badge/managed%20with-uv-purple)
+![Bases](https://img.shields.io/badge/SQLite%20%7C%20PostgreSQL%20%7C%20MySQL-lightgrey?logo=databricks&logoColor=white)
+![Licence](https://img.shields.io/badge/Licence-MIT-green)
+![uv](https://img.shields.io/badge/g%C3%A9r%C3%A9%20avec-uv-purple)
 
-An MCP (Model Context Protocol) server giving an LLM access to the TBM
-network of Bordeaux Métropole: tram, bus and the BatCub river shuttles. Ask
-for the next departure at a stop, browse a line's timetable, or check where
-a vehicle currently is, in natural language, without knowing a single GTFS
-identifier.
+Un serveur MCP (Model Context Protocol) qui donne à un LLM l'accès au réseau
+TBM de Bordeaux Métropole : tram, bus et les navettes fluviales BatCub. De
+quoi demander le prochain départ à un arrêt, parcourir les horaires d'une
+ligne ou savoir où se trouve un véhicule, en langage naturel, sans connaître
+le moindre identifiant GTFS.
 
-Personal project, built on [FastMCP](https://gofastmcp.com), Python 3.12+,
-managed with [uv](https://docs.astral.sh/uv/).
+Projet perso, construit avec [FastMCP](https://gofastmcp.com), Python 3.12+,
+géré avec [uv](https://docs.astral.sh/uv/).
 
-## 🚀 Features
+## 🚀 Fonctionnalités
 
-| Feature | Description |
+| Fonctionnalité | Description |
 | --- | --- |
-| 🔎 Name-based stop lookup | Search by name, code, or GPS position, no GTFS id required |
-| 🕐 Real-time departures | Live SIRI-Lite data, merged across every platform of a stop |
-| 📅 Static timetables | Scheduled first/last departure for any date the feed covers |
-| 🚋 Line browsing | List every line and every stop it serves, per direction |
-| 📍 Live vehicle positions | Where a tram, bus, or boat is right now, optionally near a stop |
-| ⚠️ Service alerts | Current disruptions, published per line |
-| 🩺 Feed health | Freshness of every upstream source and the local cache, in one call |
-| 💡 Task prompts | Five ready-made prompts for the usual questions, from "next departures" to "last tram home" |
-| 🗄️ Multi-database cache | SQLite by default, PostgreSQL and MySQL supported |
-| 🔓 Zero-configuration | Ships with a public API key; runs out of the box |
+| 🔎 Recherche d'arrêt par nom | Par nom, par code ou par position GPS, aucun identifiant GTFS requis |
+| 🕐 Départs temps réel | Données SIRI-Lite en direct, fusionnées sur tous les quais d'un arrêt |
+| 📅 Horaires théoriques | Premier et dernier départ pour n'importe quelle date couverte par le flux |
+| 🚋 Exploration des lignes | Toutes les lignes, et tous les arrêts desservis, sens par sens |
+| 📍 Position des véhicules | Où se trouve un tram, un bus ou un bateau maintenant, éventuellement près d'un arrêt |
+| ⚠️ Perturbations | Les alertes en cours, publiées par ligne |
+| 🩺 Santé des flux | Fraîcheur de chaque source amont et du cache local, en un appel |
+| 💡 Prompts métier | Cinq prompts prêts à l'emploi, du « prochain départ » au « dernier tram pour rentrer » |
+| 🗄️ Cache multi-bases | SQLite par défaut, PostgreSQL et MySQL supportés |
+| 🔓 Zéro configuration | Livré avec une clé d'API publique, fonctionne tel quel |
 
-## 🔧 Tools
+## ⚡ Démarrage rapide
 
-Eight MCP tools, all returning plain text (roughly a third of the tokens of
-JSON, and it reads back verbatim).
+```bash
+git clone https://github.com/obeone/infotbm-mcp.git
+cd infotbm-mcp
+uv sync
+claude mcp add infotbm -- uv --directory "$PWD" run infotbm-mcp
+```
 
-| Tool | Parameters | Description |
+C'est toute l'installation : pas de clé à demander, pas de base à
+provisionner. Il ne reste qu'à demander à votre assistant « quand passe le
+prochain tram à Quinconces ? ». La première question qui a besoin des
+horaires construit le cache GTFS local, une trentaine de secondes, une seule
+fois.
+
+---
+
+## 🔧 Outils
+
+Huit outils MCP, qui renvoient tous du texte brut (environ un tiers des
+tokens du JSON, et ça se relit tel quel).
+
+| Outil | Paramètres | Description |
 | --- | --- | --- |
-| `find_stop` | `query`, `latitude`, `longitude`, `radius_m`, `limit` | Find a stop by name/code or list stops near a position |
-| `next_departures` | `stop`, `line`, `direction`, `limit` | Next real-time departures at a stop, falling back to the timetable when nothing is live |
-| `list_lines` | `mode` | List every line, grouped by mode (`tram`, `bus`, `boat`) |
-| `line_stops` | `line`, `direction` | List the stops served by a line, in order, per direction |
-| `timetable` | `stop`, `service_date`, `line`, `direction`, `limit` | Scheduled timetable at a stop for a given date, with first/last departure |
-| `vehicle_positions` | `line`, `near_stop` | Current vehicle positions, optionally filtered by line or proximity |
-| `service_alerts` | `line` | Current disruptions on the network |
-| `feed_status` | none | Freshness of every data source and the state of the local cache |
+| `find_stop` | `query`, `latitude`, `longitude`, `radius_m`, `limit` | Trouver un arrêt par nom ou par code, ou lister les arrêts proches d'une position |
+| `next_departures` | `stop`, `line`, `direction`, `limit` | Prochains départs temps réel à un arrêt, avec repli sur l'horaire théorique quand rien n'est en direct |
+| `list_lines` | `mode` | Toutes les lignes, groupées par mode (`tram`, `bus`, `boat`) |
+| `line_stops` | `line`, `direction` | Les arrêts desservis par une ligne, dans l'ordre, sens par sens |
+| `timetable` | `stop`, `service_date`, `line`, `direction`, `limit` | Horaire théorique à un arrêt pour une date donnée, avec premier et dernier départ |
+| `vehicle_positions` | `line`, `near_stop` | Position actuelle des véhicules, filtrable par ligne ou par proximité |
+| `service_alerts` | `line` | Les perturbations en cours sur le réseau |
+| `feed_status` | aucun | Fraîcheur de chaque source et état du cache local |
 
-Start with `find_stop` when a user names a place: the identifiers it
-returns are what every other tool expects. A stop name such as
-"Quinconces" covers several platforms; the server resolves it to the group
-of platforms a passenger actually means and queries all of them at once.
+Commencez par `find_stop` quand l'utilisateur nomme un lieu : les
+identifiants renvoyés sont exactement ce qu'attendent les autres outils. Un
+nom d'arrêt comme « Quinconces » couvre plusieurs quais ; le serveur le
+résout vers le groupe de quais qu'un voyageur a réellement en tête, et les
+interroge tous d'un coup.
 
 ## 💡 Prompts
 
-Five MCP prompts wrap the tools into the tasks people actually have. They are
-plain text templates, so a client can fetch one instantly, before the GTFS
-cache has even been built.
+Cinq prompts MCP regroupent les outils autour des questions que les gens se
+posent vraiment. Ce sont des gabarits en texte brut, donc un client peut en
+récupérer un instantanément, avant même que le cache GTFS ait été construit.
 
-| Prompt | Arguments | Answers |
+| Prompt | Arguments | Répond à |
 | --- | --- | --- |
-| `departures_brief` | `stop`, `line`, `direction` | "What's leaving Quinconces in the next few minutes?" |
-| `last_service` | `stop`, `direction`, `line`, `service_date` | "Can I still get home tonight, and when does the last one leave?" |
-| `line_status` | `line` | "Is tram B running normally right now?" |
-| `around_here` | `latitude`, `longitude`, `radius_m` | "What can I catch from where I'm standing?" |
-| `plan_route` | `origin`, `destination` | "How do I get from A to B?" |
+| `departures_brief` | `stop`, `line`, `direction` | « Qu'est-ce qui part de Quinconces dans les prochaines minutes ? » |
+| `last_service` | `stop`, `direction`, `line`, `service_date` | « Est-ce que je peux encore rentrer, et à quelle heure part le dernier ? » |
+| `line_status` | `line` | « Est-ce que le tram B roule normalement en ce moment ? » |
+| `around_here` | `latitude`, `longitude`, `radius_m` | « Qu'est-ce que je peux attraper d'où je suis ? » |
+| `plan_route` | `origin`, `destination` | « Comment je vais de A à B ? » |
 
-There is no routing engine behind `plan_route`: it tells the model to build a
-route from the lines serving each end, and to admit when the data does not
-yield one rather than invent a connection.
+Attention, il n'y a aucun moteur de calcul d'itinéraire derrière
+`plan_route` : le prompt demande au modèle de reconstituer un trajet à
+partir des lignes qui desservent chaque extrémité, et d'admettre quand les
+données n'en donnent pas plutôt que d'inventer une correspondance.
 
-## 📡 Data sources
+---
 
-All data comes from Keolis/Mecatran (`bdx.mecatran.com`), official and
-published under Licence Ouverte:
+## 📡 Sources de données
 
-| Source | Format | Content |
+Tout vient de Keolis/Mecatran (`bdx.mecatran.com`), officiel et publié sous
+Licence Ouverte :
+
+| Source | Format | Contenu |
 | --- | --- | --- |
-| GTFS static | ZIP, ~19.5 MB | 202 lines, 7,403 stops, 50,822 trips, 2,027,349 stop times, regenerated daily |
-| GTFS-RT | Protobuf | Vehicle positions, delays, service alerts |
-| SIRI-Lite 2.0 | XML/JSON | Next departures per stop |
+| GTFS statique | ZIP, ~19,5 Mo | 202 lignes, 7 403 arrêts, 50 822 courses, 2 027 349 passages, régénéré chaque jour |
+| GTFS-RT | Protobuf | Position des véhicules, retards, perturbations |
+| SIRI-Lite 2.0 | XML/JSON | Prochains départs par arrêt |
 
-The Mecatran API key is public
-(`opendata-bordeaux-metropole-flux-gtfs-rt`) and shipped as the default, so
-the server works with zero configuration. One quirk to know: the same
-credential is sent as `apiKey` on GTFS endpoints and as `AccountKey` on
-SIRI endpoints, a genuine inconsistency between the two services rather
-than a bug here.
+La clé d'API Mecatran est publique
+(`opendata-bordeaux-metropole-flux-gtfs-rt`) et livrée comme valeur par
+défaut, d'où le zéro configuration. Une bizarrerie à connaître : le même
+identifiant est envoyé en tant que `apiKey` sur les endpoints GTFS et en
+tant que `AccountKey` sur les endpoints SIRI. C'est une vraie incohérence
+entre les deux services, pas un bug d'ici.
 
-An optional source adds detail to vehicle positions: Bordeaux Métropole's
-SAEIV, via the XtraData API on `data.bordeaux-metropole.fr`. It supplies
-the delay in seconds and wheelchair accessibility. It needs a personal key
-in `BM_API_TOKEN`, requested at
+Une source optionnelle enrichit les positions de véhicules : le SAEIV de
+Bordeaux Métropole, via l'API XtraData sur `data.bordeaux-metropole.fr`.
+Elle fournit le retard en secondes et l'accessibilité PMR. Elle demande une
+clé personnelle dans `BM_API_TOKEN`, à demander sur
 [data.bordeaux-metropole.fr/opendata/key](https://data.bordeaux-metropole.fr/opendata/key).
-Without it, everything else works identically.
+Sans elle, tout le reste fonctionne à l'identique.
 
-The GTFS cache builds lazily, on the first tool call that needs it
-(roughly half a minute), never at startup. Refreshes are cheap: the server
-compares the upstream ETag with a `HEAD` request rather than downloading
-the feed again. Mecatran's endpoint always answers `200 OK` and ignores
-`If-None-Match`, so a conditional `GET` is not an option.
+Le cache GTFS se construit à la demande, au premier appel d'outil qui en a
+besoin (une trentaine de secondes), jamais au démarrage. Les rafraîchissements
+coûtent peu : le serveur compare l'ETag amont avec une requête `HEAD`
+plutôt que de retélécharger le flux. L'endpoint Mecatran répond toujours
+`200 OK` et ignore `If-None-Match`, donc un `GET` conditionnel n'est pas une
+option.
 
-### Known limits
+### Limites connues
 
-- No route/itinerary calculation: out of scope, and `transfers.txt` is
-  absent from the feed anyway.
-- Service alerts are published per line, never per stop.
-- Vehicle occupancy (crowding) is never reported by the feed.
-- Bike-share (GBFS) and park-and-ride are not exposed yet.
+- Pas de calcul d'itinéraire : hors périmètre, et de toute façon
+  `transfers.txt` est absent du flux.
+- Les perturbations sont publiées par ligne, jamais par arrêt.
+- Le taux de remplissage des véhicules n'est jamais remonté par le flux.
+- Le vélo en libre-service (GBFS) et les parcs relais ne sont pas encore
+  exposés.
+
+---
 
 ## 📦 Installation
 
 ```bash
-git clone <this-repository>
+git clone https://github.com/obeone/infotbm-mcp.git
 cd infotbm-mcp
 uv sync
 ```
 
-Runs with zero configuration: the public Mecatran key ships as the
-default. Optional environment variables are documented below.
-
-### Declare it in Claude Code
+Les pilotes PostgreSQL et MySQL sont des extras optionnels, utiles seulement
+si vous pointez `DATABASE_URL` vers l'un d'eux :
 
 ```bash
-claude mcp add infotbm -- uv --directory /path/to/infotbm-mcp run infotbm-mcp
+uv sync --extra postgres --extra mysql
 ```
 
-Replace `/path/to/infotbm-mcp` with the checkout path. Claude Code then
-starts the server over stdio on demand.
+### Le déclarer dans Claude Code
+
+```bash
+claude mcp add infotbm -- uv --directory /chemin/vers/infotbm-mcp run infotbm-mcp
+```
+
+Remplacez `/chemin/vers/infotbm-mcp` par le chemin du dépôt. Claude Code
+démarre alors le serveur en stdio à la demande. N'importe quel autre client
+MCP fonctionne pareil : la commande à lancer est
+`uv --directory <dépôt> run infotbm-mcp`.
 
 ## ⚙️ Configuration
 
-All configuration is environment variables, read in
+Toute la configuration passe par des variables d'environnement, lues dans
 `src/infotbm_mcp/config.py`.
 
-| Variable | Default | Description |
+| Variable | Défaut | Description |
 | --- | --- | --- |
-| `TBM_API_KEY` | public Mecatran key | Override only if Keolis rotates the shared key |
-| `BM_API_TOKEN` | unset | Personal XtraData key enabling SAEIV enrichment (delay, PMR) |
-| `DATABASE_URL` | SQLite in `INFOTBM_CACHE_DIR` | SQLAlchemy URL: SQLite, PostgreSQL, or MySQL |
-| `INFOTBM_CACHE_DIR` | `$XDG_CACHE_HOME/infotbm-mcp` (or `~/.cache/infotbm-mcp`) | Directory for the downloaded GTFS archive and default SQLite file |
-| `INFOTBM_VEHICLES_TTL` | `15` | Seconds a GTFS-RT vehicle-position response stays cached |
-| `INFOTBM_ALERTS_TTL` | `30` | Seconds a GTFS-RT service-alert response stays cached |
-| `INFOTBM_HTTP_TIMEOUT` | `30` | Per-request timeout, in seconds, for every upstream call |
-| `INFOTBM_LOG_LEVEL` | `INFO` | Log level, printed to stderr in colour |
+| `TBM_API_KEY` | clé Mecatran publique | À surcharger seulement si Keolis fait tourner la clé partagée |
+| `BM_API_TOKEN` | non définie | Clé XtraData personnelle, active l'enrichissement SAEIV (retard, PMR) |
+| `DATABASE_URL` | SQLite dans `INFOTBM_CACHE_DIR` | URL SQLAlchemy : SQLite, PostgreSQL ou MySQL |
+| `INFOTBM_CACHE_DIR` | `$XDG_CACHE_HOME/infotbm-mcp` (ou `~/.cache/infotbm-mcp`) | Dossier de l'archive GTFS téléchargée et du fichier SQLite par défaut |
+| `INFOTBM_VEHICLES_TTL` | `15` | Durée de cache, en secondes, d'une réponse de positions GTFS-RT |
+| `INFOTBM_ALERTS_TTL` | `30` | Durée de cache, en secondes, d'une réponse de perturbations GTFS-RT |
+| `INFOTBM_HTTP_TIMEOUT` | `30` | Timeout par requête, en secondes, pour tous les appels amont |
+| `INFOTBM_LOG_LEVEL` | `INFO` | Niveau de log, affiché en couleur sur stderr |
 
-Measured import times for the full feed, one process per backend:
+Temps d'import mesurés sur le flux complet, un processus par backend :
 
-| Backend | Import time | Database size |
+| Backend | Temps d'import | Taille de la base |
 | --- | --- | --- |
-| SQLite | 15.8 s | 330 MB |
-| PostgreSQL | 42.6 s | 345 MB |
-| MySQL | 37.1 s | 452 MB |
+| SQLite | 15,8 s | 330 Mo |
+| PostgreSQL | 42,6 s | 345 Mo |
+| MySQL | 37,1 s | 452 Mo |
 
-Timetable queries answer in 25 to 54 ms depending on the engine, once the
-cache is built.
+Une fois le cache construit, les requêtes d'horaires répondent entre 25 et
+54 ms selon le moteur.
 
-## 💬 Example questions
+## 💬 Exemples de questions
 
-Once wired into an assistant, these work in plain French or English:
+Une fois branché sur un assistant, tout ceci marche en français comme en
+anglais :
 
-- "Quand passe le prochain tram à Quinconces ?"
-- "What time does the last bus 11 towards Pessac run on Sunday?"
-- "Où est le tram B en ce moment ?"
-- "Y a-t-il des perturbations sur la ligne C ?"
-- "Liste les arrêts de la ligne A dans les deux sens."
-- "Is the TBM feed up to date right now?"
+- « Quand passe le prochain tram à Quinconces ? »
+- « What time does the last bus 11 towards Pessac run on Sunday? »
+- « Où est le tram B en ce moment ? »
+- « Y a-t-il des perturbations sur la ligne C ? »
+- « Liste les arrêts de la ligne A dans les deux sens. »
+- « Is the TBM feed up to date right now? »
+
+---
+
+## 🛠️ Commandes
+
+| Commande | Ce qu'elle fait |
+| --- | --- |
+| `uv sync` | Installe, dépendances de dev comprises |
+| `uv run infotbm-mcp` | Lance le serveur en stdio |
+| `uv run pytest` | Suite complète, hors ligne, SQLite seul |
+| `uv run pytest tests/test_loader.py -q` | Un seul fichier |
+| `uv run pytest -k lock -q` | Un seul test, par son nom |
+| `uv run pytest -m db -q` | Tests multi-backends (conteneurs requis) |
+| `uv run ruff check .` | Lint (E, F, I, UP, B, D : docstrings obligatoires) |
 
 ## 🧪 Tests
 
+La suite tourne entièrement hors ligne. Elle construit un petit jeu de
+données GTFS synthétique directement contre le schéma et bouchonne toutes
+les sources HTTP, donc rien ne télécharge les 19,5 Mo du vrai flux :
+
 ```bash
-uv run pytest                        # unit tests, SQLite only
-uv run pytest -m network              # tests that hit the live Mecatran API
+uv run pytest
 ```
 
-Tests marked `db` need PostgreSQL and MySQL, started on tmpfs via
-`compose.test.yaml`:
+Les tests marqués `db` rejouent ce même jeu de données sur PostgreSQL et
+MySQL, pour attraper ce qui ne casse que sur un seul moteur. Les deux
+tournent sur tmpfs, il n'y a donc rien à nettoyer derrière :
 
 ```bash
 docker compose -f compose.test.yaml up -d --wait
-DATABASE_URL=postgresql+psycopg://tbm:tbm@localhost:5432/tbm uv run pytest -m db
-DATABASE_URL=mysql+pymysql://tbm:tbm@localhost:3306/tbm uv run pytest -m db
+uv run pytest -m db -q
 docker compose -f compose.test.yaml down -v
 ```
+
+Ils sont ignorés automatiquement, backend par backend, quand le conteneur est
+injoignable ou que le pilote n'est pas installé. Un `uv run pytest` reste
+donc vert sans rien lancer.
+
+---
 
 ## 🏗️ Architecture
 
 ```mermaid
 flowchart TB
-    User[LLM / MCP client] --> Server[FastMCP server<br/>8 tools, 5 prompts]
+    User[Client LLM / MCP] --> Server[Serveur FastMCP<br/>8 outils, 5 prompts]
 
     subgraph Resolution
-        Server --> Resolve[resolve.py<br/>name to platform group]
+        Server --> Resolve[resolve.py<br/>nom vers groupe de quais]
     end
 
-    subgraph "Data sources (bdx.mecatran.com)"
-        GTFSStatic[GTFS static ZIP<br/>daily]
+    subgraph "Sources (bdx.mecatran.com)"
+        GTFSStatic[GTFS statique ZIP<br/>quotidien]
         GTFSRT[GTFS-RT<br/>protobuf]
-        SIRI[SIRI-Lite 2.0<br/>next departures]
+        SIRI[SIRI-Lite 2.0<br/>prochains départs]
     end
 
-    subgraph Optional
+    subgraph Optionnel
         SAEIV[SAEIV XtraData<br/>data.bordeaux-metropole.fr]
     end
 
-    Resolve --> Cache[(SQLite / PostgreSQL / MySQL<br/>lazy-built GTFS cache)]
+    Resolve --> Cache[(SQLite / PostgreSQL / MySQL<br/>cache GTFS construit à la demande)]
     GTFSStatic -->|import| Cache
     Server --> GTFSRT
     Server --> SIRI
     Server --> SAEIV
-    SAEIV -.->|delay, PMR| Server
+    SAEIV -.->|retard, PMR| Server
 ```
 
-## 📝 License
+## 📝 Licence
 
-MIT, see [LICENSE](LICENSE).
+MIT, voir [LICENSE](LICENSE).
 
-Made by Grégoire Compagnon (obeone)
+Réalisé par Grégoire Compagnon (obeone)
