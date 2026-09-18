@@ -89,6 +89,14 @@ server.py  →  resolve.py, sources/*  →  db/schema.py, db/search.py
   format; the text rendering lives entirely in `formatting.py` (plain text costs
   roughly a third of the tokens of JSON and reads back near-verbatim). Do not
   build user-facing strings in `server.py`.
+- `prompts.py` sits outside that chain. It exposes `register_prompts(mcp)`
+  rather than module-level `@mcp.prompt` decorators, because `server.py` imports
+  it and it would otherwise have to import `server.py` back. Its templates are
+  **static text only** — no database, no network, no lookup: a prompt is fetched
+  before the model has decided anything, so touching the GTFS cache there would
+  bill the user a cold import for a paragraph. MCP passes every prompt argument
+  as a string, so optional ones default to `None` and the template degrades to a
+  broader question.
 
 ### Lazy GTFS cache and the two-level lock
 
