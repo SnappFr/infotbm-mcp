@@ -40,24 +40,26 @@ jobs:
             exit 1
           fi
 
+      # No GITHUB_REPO here on purpose: setting it switches on git-cliff's API
+      # integration, which fetches pull requests and dies on the 403 a private
+      # repo returns. The commit links below need no API at all; git-cliff reads
+      # the owner and repo straight off the git remote.
       - name: Regenerate the full changelog
         uses: orhun/git-cliff-action@v4
         with:
           config: cliff.toml
-          args: --verbose
+          args: --tag ${{ github.ref_name }}
         env:
           OUTPUT: CHANGELOG.md
-          GITHUB_REPO: ${{ github.repository }}
 
       - name: Extract the notes for this tag
         uses: orhun/git-cliff-action@v4
         with:
           config: cliff.toml
-          args: --latest --strip header
+          args: --tag ${{ github.ref_name }} --latest --strip header
         env:
           # Left untracked on purpose: the commit step adds CHANGELOG.md alone.
           OUTPUT: RELEASE_NOTES.md
-          GITHUB_REPO: ${{ github.repository }}
 
       - name: Commit the changelog
         run: |
