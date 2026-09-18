@@ -319,6 +319,12 @@ def import_gtfs(engine: Engine, archive_path: Path) -> ImportStats:
     schema.create_indexes(engine)
 
     imported_at = datetime.now(UTC)
+    # Seed the singleton row first. Without this, an UPDATE on a database
+    # where it does not exist yet matches zero rows and drops the feed
+    # version on the floor without raising, leaving a populated cache that
+    # claims to know nothing about which feed it holds. ensure_ready seeds it
+    # anyway, but import_gtfs is public and carries no such precondition.
+    _ensure_feed_meta_row(engine)
     with engine.begin() as conn:
         conn.execute(
             sa.update(schema.feed_meta)
