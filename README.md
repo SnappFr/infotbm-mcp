@@ -25,6 +25,7 @@ managed with [uv](https://docs.astral.sh/uv/).
 | 📍 Live vehicle positions | Where a tram, bus, or boat is right now, optionally near a stop |
 | ⚠️ Service alerts | Current disruptions, published per line |
 | 🩺 Feed health | Freshness of every upstream source and the local cache, in one call |
+| 💡 Task prompts | Five ready-made prompts for the usual questions, from "next departures" to "last tram home" |
 | 🗄️ Multi-database cache | SQLite by default, PostgreSQL and MySQL supported |
 | 🔓 Zero-configuration | Ships with a public API key; runs out of the box |
 
@@ -48,6 +49,24 @@ Start with `find_stop` when a user names a place: the identifiers it
 returns are what every other tool expects. A stop name such as
 "Quinconces" covers several platforms; the server resolves it to the group
 of platforms a passenger actually means and queries all of them at once.
+
+## 💡 Prompts
+
+Five MCP prompts wrap the tools into the tasks people actually have. They are
+plain text templates, so a client can fetch one instantly, before the GTFS
+cache has even been built.
+
+| Prompt | Arguments | Answers |
+| --- | --- | --- |
+| `departures_brief` | `stop`, `line`, `direction` | "What's leaving Quinconces in the next few minutes?" |
+| `last_service` | `stop`, `direction`, `line`, `service_date` | "Can I still get home tonight, and when does the last one leave?" |
+| `line_status` | `line` | "Is tram B running normally right now?" |
+| `around_here` | `latitude`, `longitude`, `radius_m` | "What can I catch from where I'm standing?" |
+| `plan_route` | `origin`, `destination` | "How do I get from A to B?" |
+
+There is no routing engine behind `plan_route`: it tells the model to build a
+route from the lines serving each end, and to admit when the data does not
+yield one rather than invent a connection.
 
 ## 📡 Data sources
 
@@ -167,7 +186,7 @@ docker compose -f compose.test.yaml down -v
 
 ```mermaid
 flowchart TB
-    User[LLM / MCP client] --> Server[FastMCP server<br/>8 tools]
+    User[LLM / MCP client] --> Server[FastMCP server<br/>8 tools, 5 prompts]
 
     subgraph Resolution
         Server --> Resolve[resolve.py<br/>name to platform group]
