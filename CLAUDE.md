@@ -10,15 +10,14 @@ uv run pytest                              # full suite, SQLite only, no network
 uv run pytest tests/test_loader.py -q      # one file
 uv run pytest -k "lock" -q                 # one test by name
 uv run pytest -m db -q                     # cross-backend tests (see below)
-uv run ruff check .                        # lint (E,F,I,UP,B,D — docstrings enforced)
-uv run ruff format .                       # format (line-length 100)
+uv run ruff check .                        # lint (E,F,I,UP,B,D: docstrings enforced)
 uv run infotbm-mcp                         # run the server over stdio
 ```
 
 The whole suite is offline: `tests/conftest.py` builds a synthetic mini-GTFS
 dataset straight against `db/schema.py`, and every HTTP source is stubbed with
 `respx` or the protobuf/JSON fixtures in `tests/fixtures/`. Nothing downloads
-the 19.5 MB real feed. Keep it that way — a test that needs the network is a
+the 19.5 MB real feed. Keep it that way. A test that needs the network is a
 test that will rot.
 
 `-m db` needs the two containers:
@@ -46,8 +45,8 @@ separate "release" commit afterwards.
 
 Two files hold the version and must never drift apart:
 
-- [pyproject.toml:3](pyproject.toml:3) — `version = "..."`
-- [src/infotbm_mcp/\_\_init\_\_.py:13](src/infotbm_mcp/__init__.py:13) — `__version__ = "..."`
+- [pyproject.toml:3](pyproject.toml:3): `version = "..."`
+- [src/infotbm_mcp/\_\_init\_\_.py:13](src/infotbm_mcp/__init__.py:13): `__version__ = "..."`
 
 [tests/test_version.py](tests/test_version.py) fails if they drift, or if a bump
 is truncated to two components. Bumping one file and running the suite is enough
@@ -57,7 +56,7 @@ SemVer, matched to the Conventional Commits type of the change:
 
 | Change | Bump | Example |
 | --- | --- | --- |
-| `feat:` — new tool, new parameter, new source | minor | 0.1.0 → 0.2.0 |
+| `feat:` (new tool, new parameter, new source) | minor | 0.1.0 → 0.2.0 |
 | `fix:`, `perf:`, `refactor:` | patch | 0.1.0 → 0.1.1 |
 | Breaking: a tool removed/renamed, a return format or env var changed | major | 0.1.0 → 1.0.0 |
 
@@ -65,7 +64,7 @@ Tool names, their parameters and their text output are the public API: an MCP
 client depends on all three. Renaming a column in the formatted output is a
 breaking change, not a refactor.
 
-Changes that touch no code — `docs:`, `test:`, `chore:` on CI or tooling — do
+Changes that touch no code (`docs:`, `test:`, `chore:` on CI or tooling) do
 not bump.
 
 ## Architecture
@@ -83,7 +82,7 @@ server.py  →  resolve.py, sources/*  →  db/schema.py, db/search.py
 - `db/__init__.py` deliberately re-exports nothing, so importing the package
   never pulls in `httpx` or opens a connection. Import submodules explicitly.
 - `sources/gtfs_static.py` only reads schema tables and returns `models.py`
-  types. It never triggers a download or import — that is `loader.ensure_ready`'s
+  types. It never triggers a download or import. That is `loader.ensure_ready`'s
   exclusive job.
 - Every `@mcp.tool` returns `str`, never a model. Tools are resolve → fetch →
   format; the text rendering lives entirely in `formatting.py` (plain text costs
@@ -92,7 +91,7 @@ server.py  →  resolve.py, sources/*  →  db/schema.py, db/search.py
 - `prompts.py` sits outside that chain. It exposes `register_prompts(mcp)`
   rather than module-level `@mcp.prompt` decorators, because `server.py` imports
   it and it would otherwise have to import `server.py` back. Its templates are
-  **static text only** — no database, no network, no lookup: a prompt is fetched
+  **static text only** (no database, no network, no lookup). A prompt is fetched
   before the model has decided anything, so touching the GTFS cache there would
   bill the user a cold import for a paragraph. MCP passes every prompt argument
   as a string, so optional ones default to `None` and the template degrades to a
@@ -107,10 +106,10 @@ startup.
 
 Two locks, both necessary:
 
-1. `_engine_lock`, an `asyncio.Lock` in `server.py` — serializes concurrent tool
+1. `_engine_lock`, an `asyncio.Lock` in `server.py`: serializes concurrent tool
    calls *inside one process* so two coroutines don't both race into the ETag
    check.
-2. A row lock in `feed_meta` (`build_started_at` + `build_pid`) — protects
+2. A row lock in `feed_meta` (`build_started_at` + `build_pid`): protects
    *multiple server instances* sharing one Postgres/MySQL database.
    `_try_acquire_lock` ([loader.py:669](src/infotbm_mcp/db/loader.py:669)) is a
    single atomic conditional `UPDATE`, won iff `rowcount == 1`, which needs no
@@ -129,23 +128,23 @@ new memo built from GTFS data must be invalidated in that same place.
 
 `db/schema.py` is portable by construction, and each constraint has a reason:
 
-- **No `ForeignKey` anywhere** — the loader wipes with `DELETE` and reinserts via
+- **No `ForeignKey` anywhere**: the loader wipes with `DELETE` and reinserts via
   a generic `executemany`, so row order can't honour FK ordering
   (`stops.parent_station` is self-referential).
-- **`String(n)` with explicit lengths, never `Text`** — MySQL cannot index
+- **`String(n)` with explicit lengths, never `Text`**: MySQL cannot index
   unbounded `TEXT`.
 - **Deferred indexes**: the composite `(stop_id, departure_time)` index on
   `stop_times` is not `Column(index=True)`; `create_indexes()`
   ([schema.py:209](src/infotbm_mcp/db/schema.py:209)) builds it *after* the
   2M-row bulk insert. It then detaches each `sa.Index` from `table.indexes`,
-  because that set is keyed by object identity, not name — without detaching, a
+  because that set is keyed by object identity, not name; without detaching, a
   second engine's `create_all()` tries to create the same named index twice.
 - **`feed_meta` is a singleton row, always `id=1`**, seeded by
   insert-and-swallow-`IntegrityError` rather than a dialect-specific upsert.
 
 `db/search.py` picks a strategy per dialect (SQLite FTS5 prefix, Postgres
 `pg_trgm` similarity ≥ 0.2, MySQL `FULLTEXT` boolean mode) and **swallows setup
-failures into a warning** — an SQLite without FTS5, a Postgres role that cannot
+failures into a warning**: an SQLite without FTS5, a Postgres role that cannot
 `CREATE EXTENSION`. `search_stops_by_name()` re-checks at query time whether the
 structure actually exists, and falls back to a universal `LIKE` scan. Any new
 strategy must keep both halves of that contract.
@@ -160,7 +159,7 @@ SIRI-Lite answers per platform only, never for a parent station, so querying one
 ([resolve.py:30](src/infotbm_mcp/resolve.py:30)) is the fix: the set of platforms
 a passenger means by one name.
 
-`stop_group()` resolves most-specific-first — exact `stop_id` (expanded to
+`stop_group()` resolves most-specific-first: exact `stop_id` (expanded to
 children if it is a station), then exact `stop_code`, then exact name (so
 "Gambetta" doesn't lose to "Gambetta - Madère"), then partial name. Platforms are
 ranked by scheduled call count, **platforms with zero service are dropped**, and
@@ -175,7 +174,7 @@ not conflate the two.
 - **GTFS times past 24:00.** `stop_times.departure_time` is stored as zero-padded
   `HH:MM:SS` **text**, not a time type, because the feed uses values up to
   `30:09:00` for night service. Lexicographic order on fixed-width zero-padded
-  strings is already chronological order — that is why sorting is a plain
+  strings is already chronological order. That is why sorting is a plain
   `ORDER BY departure_time`. Never parse it into a `time` object to sort;
   `formatting._gtfs_clock()` converts back to a real clock plus "(next day)" at
   render time only. The conftest fixture deliberately contains 23:50 / 24:08 /
@@ -186,7 +185,7 @@ not conflate the two.
 - **SIRI ids are a different namespace.** `LineRef` is
   `bordeaux:Line:<route_id>:LOC` and stop refs are
   `bordeaux:StopPoint:BP:<stop_id>:LOC`, but the rider-facing line *code* ("B")
-  is not derivable from the route_id ("60") — hence the separate hour-cached
+  is not derivable from the route_id ("60"), hence the separate hour-cached
   `lines-discovery` lookup in `siri.py`.
 - **Real-time sources don't know the mode.** SIRI and GTFS-RT carry no
   tram/bus/boat, so `server._apply_mode()` patches `item.mode` in place from
@@ -195,7 +194,7 @@ not conflate the two.
   pins `coloredlogs` to stderr; a stray `print` corrupts the stream.
 - **Error conventions differ by source.** `gtfs_rt` and `siri` raise typed
   errors (`GtfsRtError`, `SiriError`) that each tool catches and turns into a
-  plain-text message — an upstream outage must never crash the server. `saeiv`
+  plain-text message. An upstream outage must never crash the server. `saeiv`
   never raises at all: every failure degrades to the input unchanged or an empty
   list, logged as a warning. `feed_status` wraps everything in a bare
   `except Exception` on purpose: it must report health even when the thing it
@@ -205,11 +204,18 @@ not conflate the two.
   honestly (no match) rather than mismatch. Gated on `BM_API_TOKEN`; everything
   else works identically without it.
 - `PUBLIC_MECATRAN_KEY` in `config.py` is a published public key, not a secret.
-  `BM_API_TOKEN` is personal — keep it out of logs and commits.
+  `BM_API_TOKEN` is personal: keep it out of logs and commits.
 
 ## Conventions
 
+- **`README.md` is written in French**, unlike every other document here. It is
+  the user-facing page of a Bordeaux public transport server, and its readers are
+  French. Keep it French: code, comments, docstrings, commits and this file stay
+  English. Do not "fix" the README back to English.
 - Python 3.12+ syntax, `from __future__ import annotations` everywhere.
+- `ruff check` is the gate; **do not run `ruff format`**. The codebase has never
+  been formatted with it and doing so now rewrites 11 files for nothing. Match
+  the surrounding layout by hand.
 - NumPy-style docstrings on every public function; ruff's `D` rules enforce it.
 - SQLAlchemy **Core**, no ORM. Sources receive an `Engine`, never build one.
 - Blocking DB work inside async tool functions goes through `asyncio.to_thread`.
