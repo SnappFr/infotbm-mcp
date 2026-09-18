@@ -1,0 +1,83 @@
+# Cut a release when a `v*` tag is pushed.
+#
+# The tag is the single source of truth for the version: hatch-vcs derives the
+# package version from it, so there is nothing to bump in a file beforehand.
+#
+#   git tag -a v0.3.0 -m "v0.3.0" && git push origin v0.3.0
+#
+# This workflow then regenerates CHANGELOG.md from the Conventional Commits
+# history, pushes it back to main, and publishes the GitHub Release whose body
+# is the section for that one version.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Publish ${{ github.ref_name }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The changelog is committed back to main, so check out the branch
+          # rather than the detached tag. The tag is reachable from it because
+          # it was just pushed on top, which the next step enforces.
+          ref: main
+          fetch-depth: 0
+
+      - name: Verify the tag is on main
+        run: |
+          if ! git merge-base --is-ancestor "${{ github.ref_name }}" HEAD; then
+            echo "::error::Tag ${{ github.ref_name }} is not an ancestor of main." \
+                 "Releases are cut from main; nothing was published."
+            exit 1
+          fi
+
+      - name: Regenerate the full changelog
+        uses: orhun/git-cliff-action@v4
+        with:
+          config: cliff.toml
+          args: --verbose
+        env:
+          OUTPUT: CHANGELOG.md
+          GITHUB_REPO: ${{ github.repository }}
+
+      - name: Extract the notes for this tag
+        uses: orhun/git-cliff-action@v4
+        with:
+          config: cliff.toml
+          args: --latest --strip header
+        env:
+          # Left untracked on purpose: the commit step adds CHANGELOG.md alone.
+          OUTPUT: RELEASE_NOTES.md
+          GITHUB_REPO: ${{ github.repository }}
+
+      - name: Commit the changelog
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md
+          # Re-running the workflow on an existing tag regenerates an identical
+          # file; committing nothing must not fail the run.
+          if git diff --staged --quiet; then
+            echo "CHANGELOG.md unchanged, nothing to commit."
+          else
+            git commit -m "docs(changelog): ${{ github.ref_name }}"
+            git push origin HEAD:main
+          fi
+
+      - name: Publish the GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          body_path: RELEASE_NOTES.md
+          # A tag carrying a suffix (v1.0.0-rc1) is flagged as a pre-release.
+          prerelease: ${{ contains(github.ref_name, '-') }}
