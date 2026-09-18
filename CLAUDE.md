@@ -37,22 +37,34 @@ The `network` marker is declared in `pyproject.toml` but no test currently uses
 it. `compose.test.yaml`'s `--local-infile=1` is likewise vestigial: the loader
 uses one generic chunked `executemany` path, never `LOAD DATA`.
 
-## Versioning (hard rule)
+## Versioning and releases
 
-**Every code change bumps the version.** No commit touching `src/` lands with
-the version unchanged. The bump goes in the same commit as the change, not in a
-separate "release" commit afterwards.
+**The git tag is the only place the version is written down.** `hatch-vcs`
+derives the distribution version from the latest `vX.Y.Z` tag, and
+`infotbm_mcp.__version__` reads it back out of the installed metadata. There is
+nothing to bump in a file, and no commit should ever reintroduce a static
+`version = "..."` in `pyproject.toml`.
+[tests/test_version.py](tests/test_version.py) fails if one appears.
 
-Two files hold the version and must never drift apart:
+Between tags the version resolves to a dev string like
+`0.2.1.dev4+g9762d8f`, which is expected rather than a bug.
 
-- [pyproject.toml:3](pyproject.toml:3): `version = "..."`
-- [src/infotbm_mcp/\_\_init\_\_.py:13](src/infotbm_mcp/__init__.py:13): `__version__ = "..."`
+Cutting a release is one command on `main`:
 
-[tests/test_version.py](tests/test_version.py) fails if they drift, or if a bump
-is truncated to two components. Bumping one file and running the suite is enough
-to catch the mistake.
+```bash
+git tag -a v0.3.0 -m "v0.3.0" && git push origin v0.3.0
+```
 
-SemVer, matched to the Conventional Commits type of the change:
+[.github/workflows/release.yml](.github/workflows/release.yml) takes it from
+there: `git-cliff` regenerates `CHANGELOG.md` from the Conventional Commits
+history, pushes it back to `main`, and publishes the GitHub Release with the
+section for that one version as its body. Nothing is built or pushed to PyPI.
+
+The workflow refuses a tag that is not an ancestor of `main`, and builds nothing,
+so re-running it on an existing tag is harmless.
+
+Pick the number with SemVer, matched to the Conventional Commits types
+accumulated since the previous tag:
 
 | Change | Bump | Example |
 | --- | --- | --- |
@@ -64,8 +76,9 @@ Tool names, their parameters and their text output are the public API: an MCP
 client depends on all three. Renaming a column in the formatted output is a
 breaking change, not a refactor.
 
-Changes that touch no code (`docs:`, `test:`, `chore:` on CI or tooling) do
-not bump.
+Commit messages are the changelog. A commit whose type is unknown to
+[cliff.toml](cliff.toml) is silently dropped from it, and `chore:` / `style:`
+are dropped on purpose, so anything a reader should see needs a real type.
 
 ## Architecture
 
