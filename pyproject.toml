@@ -1,6 +1,8 @@
 [project]
 name = "infotbm-mcp"
-version = "0.2.0"
+# The version comes from the git tag via hatch-vcs; there is nothing to bump
+# in this file. See the "Versioning" section of CLAUDE.md.
+dynamic = ["version"]
 description = "MCP server for Bordeaux Métropole public transport (TBM: tram, bus, BatCub)"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -32,8 +34,18 @@ dev = [
 ]
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
+
+[tool.hatch.version]
+source = "vcs"
+
+[tool.hatch.version.raw-options]
+# Only annotated `vX.Y.Z` tags are releases. A clone with no tags at all (a
+# fresh fork, a shallow CI checkout) must still install rather than fail, hence
+# the fallback.
+tag_regex = "^v(?P<version>\\d+\\.\\d+\\.\\d+)$"
+fallback_version = "0.0.0"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/infotbm_mcp"]

@@ -585,7 +585,6 @@ wheels = [
 
 [[package]]
 name = "infotbm-mcp"
-version = "0.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "coloredlogs" },
@@ -623,7 +622,7 @@ requires-dist = [
     { name = "pymysql", marker = "extra == 'mysql'", specifier = ">=1.1" },
     { name = "sqlalchemy", specifier = ">=2.0" },
 ]
-provides-extras = ["postgres", "mysql"]
+provides-extras = ["mysql", "postgres"]
 
 [package.metadata.requires-dev]
 dev = [

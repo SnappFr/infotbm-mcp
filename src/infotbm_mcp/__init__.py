@@ -10,4 +10,12 @@ The package is organised in three layers:
 - ``server``: thin FastMCP tool wrappers composing the sources.
 """
 
-__version__ = "0.2.0"
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _package_version
+
+try:
+    __version__ = _package_version("infotbm-mcp")
+except PackageNotFoundError:  # pragma: no cover - only when run from an uninstalled tree
+    # The package is normally installed (``uv sync`` does it editable), so this
+    # branch only triggers when someone puts ``src/`` on PYTHONPATH by hand.
+    __version__ = "0.0.0"
