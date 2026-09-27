@@ -31,7 +31,7 @@ import httpx
 from google.protobuf.message import DecodeError
 from google.transit import gtfs_realtime_pb2
 
-from ..cache import TTLCache
+from ..cache import TTLCache, get_shared_client
 from ..config import MECATRAN_BASE, Settings
 from ..models import FeedHealth, ServiceAlert, VehiclePosition
 
@@ -129,10 +129,12 @@ async def _fetch_bytes(settings: Settings, feed: FeedName) -> bytes:
 
     async def fetch() -> bytes:
         try:
-            async with httpx.AsyncClient(timeout=settings.http_timeout) as client:
-                response = await client.get(url, params={"apiKey": settings.api_key})
-                response.raise_for_status()
-                return response.content
+            client = await get_shared_client()
+            response = await client.get(
+                url, params={"apiKey": settings.api_key}, timeout=settings.http_timeout
+            )
+            response.raise_for_status()
+            return response.content
         except httpx.HTTPError as exc:
             raise GtfsRtError(f"GTFS-RT request to {feed!r} failed: {exc}") from exc
 
