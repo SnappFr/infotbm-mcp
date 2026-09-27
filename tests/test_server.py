@@ -430,6 +430,31 @@ class TestUpcomingAcrossDstChanges:
         assert board[0].expected.astimezone(PARIS).strftime("%H:%M") == "03:05"
 
 
+class TestDelayAttribution:
+    """A GTFS-RT delay belongs to one run of a trip, even when that run is gone."""
+
+    def test_an_early_run_below_the_cutoff_keeps_its_delay(self, monkeypatch) -> None:
+        """A run 15 min early drops off the board without lending its delay to tomorrow."""
+        yesterday, today = date(2026, 9, 15), date(2026, 9, 16)
+        _stub_timetable(
+            monkeypatch,
+            {
+                yesterday: [_scheduled("NIGHT", "24:40:00", yesterday)],
+                today: [_scheduled("NIGHT", "24:40:00", today)],
+            },
+        )
+        now = datetime(2026, 9, 16, 0, 30, tzinfo=PARIS)
+
+        board = server._upcoming_from_schedule(
+            None, None, now, None, None, 10, {"NIGHT": -900}
+        )
+
+        assert len(board) == 1
+        assert board[0].scheduled == datetime(2026, 9, 17, 0, 40, tzinfo=PARIS)
+        assert board[0].delay_seconds is None
+        assert not board[0].realtime
+
+
 class TestVehiclePositionsWiring:
     """The tool must fill in what the real-time feed alone cannot know."""
 

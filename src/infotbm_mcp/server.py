@@ -433,13 +433,15 @@ def _upcoming_from_schedule(
     for scheduled, entry in candidates:
         # A trip_id runs every day its service does, but GTFS-RT only predicts
         # the run under way or about to start. The delay therefore goes to the
-        # first run of that trip that has not left yet, never to tomorrow's.
+        # earliest run of that trip, never to tomorrow's. It is claimed even
+        # when that run falls below the cutoff (an early-running trip, a run
+        # that already left): otherwise the next day's run would inherit it.
         delay = delays.get(entry.trip_id) if entry.trip_id not in claimed else None
+        if delay is not None:
+            claimed.add(entry.trip_id)
         expected = scheduled + timedelta(seconds=delay) if delay is not None else None
         if (expected or scheduled) < cutoff:
             continue
-        if delay is not None:
-            claimed.add(entry.trip_id)
         board.append(
             Departure(
                 line_name=entry.line_name,
