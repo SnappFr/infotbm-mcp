@@ -34,6 +34,15 @@ _WEEKDAY_COLUMNS = (
 )
 
 
+class UnknownLineError(ValueError):
+    """Raised when a line reference matches no route of the feed.
+
+    A subclass of :class:`ValueError`, so existing callers keep working, but
+    distinct enough that the MCP tools can turn exactly this case into a
+    "no line matches" message without swallowing unrelated errors.
+    """
+
+
 def find_stops(
     engine: Engine,
     query: str | None = None,
@@ -81,12 +90,112 @@ def find_stops(
             return []
         rows_by_id = {row["stop_id"]: row for row in _fetch_stops_by_id(engine, stop_ids)}
         # search_stops_by_name already ranks by relevance; preserve that order.
-        return [_row_to_stop(rows_by_id[sid]) for sid in stop_ids if sid in rows_by_id]
+        stops = [_row_to_stop(rows_by_id[sid]) for sid in stop_ids if sid in rows_by_id]
+        return _attach_lines(engine, stops)
 
     if lat is not None and lon is not None:
-        return _find_stops_near(engine, lat, lon, radius_m, limit)
+        return _attach_lines(engine, _find_stops_near(engine, lat, lon, radius_m, limit))
 
     raise ValueError("find_stops requires either 'query' or both 'lat' and 'lon'")
+
+
+def _attach_lines(engine: Engine, stops: list[Stop]) -> list[Stop]:
+    """Fill in :attr:`Stop.lines` for a batch of search results, in place.
+
+    One extra query serves the whole batch, whatever its size: eleven
+    "Quinconces" rows the model cannot otherwise tell apart is exactly the
+    problem this exists to fix, and a per-stop query would multiply with the
+    result count instead of staying constant.
+
+    Parameters
+    ----------
+    engine : sqlalchemy.engine.Engine
+        Database holding the imported GTFS cache.
+    stops : list[Stop]
+        Search results to annotate, mutated and returned for convenience.
+
+    Returns
+    -------
+    list[Stop]
+        The same `stops`, each with :attr:`Stop.lines` filled in (possibly
+        empty, when a stop or station has no scheduled service on file).
+    """
+    lines_by_stop = _lines_by_stop(engine, stops)
+    for stop in stops:
+        stop.lines = lines_by_stop.get(stop.id, [])
+    return stops
+
+
+def _lines_by_stop(engine: Engine, stops: Sequence[Stop]) -> dict[str, list[str]]:
+    """Look up which lines serve each of a set of stops, one query for all of them.
+
+    A parent station (``location_type == 1``) has no ``stop_times`` rows of
+    its own, so its lines are the union of its child platforms' lines; a
+    single join, matching either a platform's own stop_id or its
+    ``parent_station``, is enough to answer both cases at once.
+
+    Parameters
+    ----------
+    engine : sqlalchemy.engine.Engine
+        Database holding the imported GTFS cache.
+    stops : Sequence[Stop]
+        Stops to look up, a mix of platforms and parent stations.
+
+    Returns
+    -------
+    dict[str, list[str]]
+        Maps each input stop's id to the short names of the lines serving
+        it, ordered like :func:`list_lines` (numeric short names first, in
+        numeric order, then alphabetic ones). A stop with no service on file
+        is simply absent from the mapping.
+    """
+    platform_ids = {stop.id for stop in stops if not stop.is_station}
+    station_ids = {stop.id for stop in stops if stop.is_station}
+    if not platform_ids and not station_ids:
+        return {}
+
+    conditions = []
+    if platform_ids:
+        conditions.append(schema.stop_times.c.stop_id.in_(platform_ids))
+    if station_ids:
+        conditions.append(schema.stops.c.parent_station.in_(station_ids))
+
+    statement = (
+        sa.select(
+            schema.stop_times.c.stop_id,
+            schema.stops.c.parent_station,
+            schema.routes.c.route_id,
+            schema.routes.c.route_short_name,
+        )
+        .select_from(
+            schema.stop_times.join(
+                schema.stops, schema.stops.c.stop_id == schema.stop_times.c.stop_id
+            )
+            .join(schema.trips, schema.trips.c.trip_id == schema.stop_times.c.trip_id)
+            .join(schema.routes, schema.routes.c.route_id == schema.trips.c.route_id)
+        )
+        .where(sa.or_(*conditions))
+        .distinct()
+    )
+    with engine.connect() as conn:
+        rows = conn.execute(statement).all()
+
+    names_by_owner: dict[str, set[str]] = {}
+    for stop_id, parent_station, route_id, route_short_name in rows:
+        name = route_short_name or route_id
+        # The two attributions are independent, not exclusive: a platform can
+        # be a result in its own right *and* a child of a station that is
+        # also a result (a name search for "Quinconces" matches both the
+        # station and its "Quinconces - Quai A/B" platforms at once), and
+        # each owner must see this line.
+        if stop_id in platform_ids:
+            names_by_owner.setdefault(stop_id, set()).add(name)
+        if parent_station in station_ids:
+            names_by_owner.setdefault(parent_station, set()).add(name)
+
+    return {
+        owner: sorted(names, key=_line_sort_key) for owner, names in names_by_owner.items()
+    }
 
 
 def _fetch_stops_by_id(engine: Engine, stop_ids: Sequence[str]) -> list[Mapping]:
@@ -273,17 +382,17 @@ def list_lines(engine: Engine, mode: TransportMode | None = None) -> list[Line]:
                 color=row["route_color"],
             )
         )
-    lines.sort(key=_line_sort_key)
+    lines.sort(key=lambda line: _line_sort_key(line.name))
     return lines
 
 
-def _line_sort_key(line: Line) -> tuple[int, int, str]:
+def _line_sort_key(name: str) -> tuple[int, int, str]:
     """Build a natural sort key for a line's short name.
 
     Parameters
     ----------
-    line : Line
-        Line to compute a sort key for.
+    name : str
+        A line's short name, for example ``"11"`` or ``"B"``.
 
     Returns
     -------
@@ -291,16 +400,19 @@ def _line_sort_key(line: Line) -> tuple[int, int, str]:
         Numeric short names sort before alphabetic ones, then by their
         integer value; alphabetic short names sort alphabetically.
     """
-    if line.name.isdigit():
-        return (0, int(line.name), "")
-    return (1, 0, line.name)
+    if name.isdigit():
+        return (0, int(name), "")
+    return (1, 0, name)
 
 
 def _resolve_route_id(engine: Engine, line: str) -> str | None:
     """Resolve a line reference to its GTFS ``route_id``.
 
     Accepts either a ``route_id`` or a ``route_short_name`` (for example
-    ``"60"`` or ``"B"`` both resolve to Bordeaux's tram B).
+    ``"60"`` or ``"B"`` both resolve to Bordeaux's tram B). The short name is
+    matched case-insensitively, because people type "b" as readily as "B";
+    an exact-case match is still tried first so it wins when two names
+    differ only by case.
 
     Parameters
     ----------
@@ -323,6 +435,14 @@ def _resolve_route_id(engine: Engine, line: str) -> str | None:
 
         row = conn.execute(
             sa.select(schema.routes.c.route_id).where(schema.routes.c.route_short_name == line)
+        ).first()
+        if row is not None:
+            return row[0]
+
+        row = conn.execute(
+            sa.select(schema.routes.c.route_id).where(
+                sa.func.lower(schema.routes.c.route_short_name) == line.lower()
+            )
         ).first()
         return row[0] if row is not None else None
 
@@ -355,12 +475,12 @@ def line_stops(
 
     Raises
     ------
-    ValueError
+    UnknownLineError
         If `line` matches neither a ``route_id`` nor a ``route_short_name``.
     """
     route_id = _resolve_route_id(engine, line)
     if route_id is None:
-        raise ValueError(f"No line found matching route_id or short_name {line!r}")
+        raise UnknownLineError(f"No line found matching route_id or short_name {line!r}")
 
     with engine.connect() as conn:
         direction_rows = conn.execute(
@@ -480,23 +600,61 @@ def _stop_ids_in_scope(engine: Engine, stop_id: str) -> list[str]:
     ValueError
         If `stop_id` does not exist in the cache.
     """
+    return _stop_ids_in_scope_many(engine, [stop_id])
+
+
+def _stop_ids_in_scope_many(engine: Engine, stop_ids: Sequence[str]) -> list[str]:
+    """Expand several stop references at once, as :func:`_stop_ids_in_scope` does.
+
+    Two queries whatever the number of references, instead of one or two per
+    reference: a multi-platform stop would otherwise multiply round trips.
+
+    Parameters
+    ----------
+    engine : sqlalchemy.engine.Engine
+        Database holding the imported GTFS cache.
+    stop_ids : Sequence[str]
+        ``stop_id`` values, platforms or parent stations, in any mix.
+
+    Returns
+    -------
+    list[str]
+        The expanded platform stop_ids, in the order of `stop_ids`, each one
+        listed once even when two references overlap.
+
+    Raises
+    ------
+    ValueError
+        If any of `stop_ids` does not exist in the cache.
+    """
+    wanted = list(dict.fromkeys(stop_ids))
     with engine.connect() as conn:
-        row = conn.execute(
-            sa.select(schema.stops.c.location_type).where(schema.stops.c.stop_id == stop_id)
-        ).first()
-        if row is None:
-            raise ValueError(f"Unknown stop_id {stop_id!r}")
-
-        if row[0] == 1:
-            children = conn.execute(
-                sa.select(schema.stops.c.stop_id).where(
-                    schema.stops.c.parent_station == stop_id
+        location = {
+            row.stop_id: row.location_type
+            for row in conn.execute(
+                sa.select(schema.stops.c.stop_id, schema.stops.c.location_type).where(
+                    schema.stops.c.stop_id.in_(wanted)
                 )
-            ).all()
-            child_ids = [child[0] for child in children]
-            return child_ids or [stop_id]
+            )
+        }
+        missing = [stop_id for stop_id in wanted if stop_id not in location]
+        if missing:
+            raise ValueError(f"Unknown stop_id {missing[0]!r}")
 
-    return [stop_id]
+        stations = [stop_id for stop_id in wanted if location[stop_id] == 1]
+        children: dict[str, list[str]] = {}
+        if stations:
+            for row in conn.execute(
+                sa.select(schema.stops.c.stop_id, schema.stops.c.parent_station).where(
+                    schema.stops.c.parent_station.in_(stations)
+                )
+            ):
+                children.setdefault(row.parent_station, []).append(row.stop_id)
+
+    expanded: list[str] = []
+    for stop_id in wanted:
+        expanded.extend(children.get(stop_id) or [stop_id])
+    return list(dict.fromkeys(expanded))
 
 
 def _active_service_ids(engine: Engine, service_date: DateType) -> set[str]:
@@ -550,7 +708,7 @@ def _active_service_ids(engine: Engine, service_date: DateType) -> set[str]:
 
 def timetable(
     engine: Engine,
-    stop_id: str,
+    stop_id: str | Sequence[str],
     date: DateType,
     line: str | None = None,
     limit: int | None = None,
@@ -565,8 +723,10 @@ def timetable(
     ----------
     engine : sqlalchemy.engine.Engine
         Database holding the imported GTFS cache.
-    stop_id : str
-        A ``stop_id``, platform or parent station.
+    stop_id : str or Sequence[str]
+        A ``stop_id``, platform or parent station, or several of them. Every
+        platform is merged into one query, so a whole stop group costs the
+        same as a single platform.
     date : datetime.date
         Service date to query.
     line : str or None, default None
@@ -586,19 +746,23 @@ def timetable(
     Raises
     ------
     ValueError
-        If `stop_id` does not exist, or `line` is given but matches neither
-        a ``route_id`` nor a ``route_short_name``.
+        If `stop_id` does not exist. :class:`UnknownLineError`, a subclass,
+        if `line` is given but matches neither a ``route_id`` nor a
+        ``route_short_name``.
     """
-    stop_ids = _stop_ids_in_scope(engine, stop_id)
-    active_services = _active_service_ids(engine, date)
-    if not active_services:
-        return []
-
+    references = [stop_id] if isinstance(stop_id, str) else list(stop_id)
+    stop_ids = _stop_ids_in_scope_many(engine, references)
+    # The line is resolved before the calendar check: an unknown line is a
+    # caller mistake worth reporting even on a date with no service at all.
     route_id = None
     if line is not None:
         route_id = _resolve_route_id(engine, line)
         if route_id is None:
-            raise ValueError(f"No line found matching route_id or short_name {line!r}")
+            raise UnknownLineError(f"No line found matching route_id or short_name {line!r}")
+
+    active_services = _active_service_ids(engine, date)
+    if not active_services:
+        return []
 
     statement = (
         sa.select(
@@ -674,8 +838,9 @@ def first_last_departure(
     Raises
     ------
     ValueError
-        If `stop_id` does not exist, or `line` is given but matches neither
-        a ``route_id`` nor a ``route_short_name``.
+        If `stop_id` does not exist. :class:`UnknownLineError`, a subclass,
+        if `line` is given but matches neither a ``route_id`` nor a
+        ``route_short_name``.
     """
     departures = timetable(engine, stop_id, date, line=line, limit=None)
     if not departures:

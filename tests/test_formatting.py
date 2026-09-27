@@ -199,6 +199,17 @@ class TestFormatStops:
         """A failed search echoes what was searched for."""
         assert "zzz" in format_stops([], query="zzz")
 
+    def test_lines_are_appended_when_known(self) -> None:
+        """Serving lines disambiguate stops that otherwise share one name."""
+        stops = [Stop(id="4970", name="Quinconces", code="QUI01", lines=["4", "B", "C"])]
+        out = format_stops(stops)
+        assert "- lines 4, B, C" in out
+
+    def test_no_lines_suffix_when_lines_is_empty(self) -> None:
+        """A stop with no known service prints exactly as before, no bare dash."""
+        out = format_stops([Stop(id="1", name="Gare")])
+        assert "lines" not in out
+
 
 def test_format_lines_groups_by_mode() -> None:
     """Six tram lines must not be buried under two hundred bus lines."""

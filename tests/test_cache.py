@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import asyncio
 
+import httpx
 import pytest
 
-from infotbm_mcp.cache import TTLCache
+from infotbm_mcp import cache as cache_module
+from infotbm_mcp.cache import TTLCache, aclose_shared_client, get_shared_client
 
 
 class _FakeClock:
@@ -134,3 +136,77 @@ class TestConcurrentMisses:
         assert fast_result == "fast"
         assert order[0] == "fast-done"
         await slow_task
+
+
+class TestSharedClient:
+    """get_shared_client must reuse one client per running event loop.
+
+    A per-request ``async with httpx.AsyncClient(...)`` was doing a fresh TLS
+    handshake on every call; the fix only pays off if the client really is
+    reused within a loop and safely replaced across loops (pytest-asyncio
+    hands every test function its own loop, the same shape FastMCP itself
+    does not hit since it only ever has one).
+    """
+
+    @pytest.fixture(autouse=True)
+    def _reset_shared_client(self):
+        """Start each test with no shared client, regardless of test order."""
+        cache_module._shared_client = None
+        cache_module._shared_client_loop = None
+        yield
+        cache_module._shared_client = None
+        cache_module._shared_client_loop = None
+
+    async def test_two_calls_on_the_same_loop_return_the_same_client(self) -> None:
+        """Two calls inside one coroutine, hence one running loop, must share a client."""
+        first = await get_shared_client()
+        second = await get_shared_client()
+
+        assert first is second
+        assert isinstance(first, httpx.AsyncClient)
+
+    def test_a_call_on_a_new_loop_returns_a_new_client(self) -> None:
+        """A call from a different event loop must not reuse the old loop's client."""
+
+        async def fetch_then_close() -> httpx.AsyncClient:
+            client = await get_shared_client()
+            await aclose_shared_client()
+            return client
+
+        first = asyncio.run(get_shared_client())
+        second = asyncio.run(fetch_then_close())
+
+        assert first is not second
+        assert isinstance(second, httpx.AsyncClient)
+        # The first client was retired by the rebind, the second by the close.
+        assert first.is_closed
+        assert second.is_closed
+
+    async def test_concurrent_rebinds_share_one_new_client(self) -> None:
+        """Two coroutines replacing a stale client must not each build one."""
+
+        class _SlowToClose:
+            closes = 0
+
+            async def aclose(self) -> None:
+                type(self).closes += 1
+                await asyncio.sleep(0)
+
+        cache_module._shared_client = _SlowToClose()
+        cache_module._shared_client_loop = object()
+
+        first, second = await asyncio.gather(get_shared_client(), get_shared_client())
+        await aclose_shared_client()
+
+        assert first is second
+        assert _SlowToClose.closes == 1
+
+    async def test_aclose_forgets_the_client(self) -> None:
+        """After a shutdown close, the next call gets a fresh, usable client."""
+        first = await get_shared_client()
+        await aclose_shared_client()
+        second = await get_shared_client()
+        await aclose_shared_client()
+
+        assert first.is_closed
+        assert first is not second

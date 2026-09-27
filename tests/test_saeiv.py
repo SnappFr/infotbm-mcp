@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 import pytest
 
+from infotbm_mcp.cache import TTLCache
 from infotbm_mcp.config import SAEIV_BASE, Settings
 from infotbm_mcp.models import VehiclePosition
 from infotbm_mcp.sources import saeiv
@@ -42,6 +43,12 @@ def _feature(
 def _collection(features: list[dict[str, Any]]) -> dict[str, Any]:
     """Wrap features in a GeoJSON FeatureCollection, as XtraData responds."""
     return {"type": "FeatureCollection", "features": features}
+
+
+@pytest.fixture(autouse=True)
+def _reset_module_cache() -> None:
+    """Give every test a cold cache: the cached SV_LIGNE_A layer otherwise leaks state."""
+    saeiv._cache = TTLCache()
 
 
 @pytest.fixture
@@ -297,6 +304,25 @@ class TestInvalidKeyDetection:
 
 class TestGracefulDegradation:
     """A bonus layer must never let its own failures propagate to the caller."""
+
+    async def test_a_failed_lines_fetch_is_not_cached(
+        self, respx_mock, settings_with_token: Settings
+    ) -> None:
+        """One SV_LIGNE_A failure must not disable line labels for the whole TTL."""
+        respx_mock.get(LINES_URL).mock(
+            side_effect=[
+                httpx.Response(500, json={}),
+                httpx.Response(200, json=_collection([_feature(LINE_LIANES_11)])),
+            ]
+        )
+        client = httpx.AsyncClient()
+        try:
+            assert await saeiv._lines_layer(settings_with_token, client) == []
+            lines = await saeiv._lines_layer(settings_with_token, client)
+        finally:
+            await client.aclose()
+
+        assert [line["libelle"] for line in lines] == ["Lianes 11"]
 
     async def test_network_failure_returns_empty_list(
         self, respx_mock, settings_with_token: Settings

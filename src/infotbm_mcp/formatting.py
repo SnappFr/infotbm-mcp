@@ -92,7 +92,9 @@ def _relative(moment: datetime | None, now: datetime) -> str:
     """
     if moment is None:
         return "-"
-    seconds = (moment - now).total_seconds()
+    # Subtract in UTC: two Europe/Paris datetimes share a tzinfo, so Python
+    # would subtract wall clocks and be an hour off across the autumn change.
+    seconds = (moment.astimezone(UTC) - now.astimezone(UTC)).total_seconds()
     if seconds < -60:
         return "gone"
     if seconds < 60:
@@ -221,7 +223,10 @@ def format_stops(stops: list[Stop], query: str | None = None) -> str:
     Returns
     -------
     str
-        One line per stop, carrying the identifier the other tools need.
+        One line per stop, carrying the identifier the other tools need. When
+        a stop's serving lines are known (:attr:`Stop.lines`, only filled in
+        by ``find_stop``), they are appended so that eleven stops sharing one
+        name can be told apart without a follow-up call.
     """
     if not stops:
         return f"No stop found for {query!r}." if query else "No stop found."
@@ -238,6 +243,8 @@ def format_stops(stops: list[Stop], query: str | None = None) -> str:
             line += " [station]"
         if stop.distance_m is not None:
             line += f" - {round(stop.distance_m)} m away"
+        if stop.lines:
+            line += f" - lines {', '.join(stop.lines)}"
         rows.append(line)
     return f"{header}\n\n" + "\n".join(rows)
 

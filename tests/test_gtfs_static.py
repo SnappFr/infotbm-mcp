@@ -7,8 +7,11 @@ two calendar_dates exceptions, and departures crossing midnight.
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
+from infotbm_mcp.db.search import search_stops_by_name
 from infotbm_mcp.models import TransportMode
 from infotbm_mcp.sources import gtfs_static
 
@@ -16,10 +19,12 @@ from .conftest import (
     AMBIGUOUS_BUS_ROUTE_ID,
     AMBIGUOUS_TRAM_ROUTE_ID,
     BUS_ROUTE_ID,
+    GAMBETTA1_ID,
     HOLIDAY_DATE,
     PESSAC_ID,
     PLAT_A_ID,
     PLAT_B_ID,
+    PLAT_C_ID,
     SPECIAL_SATURDAY_DATE,
     STATION_ID,
     SUNDAY_DATE,
@@ -50,6 +55,14 @@ class TestTimetableCalendar:
         assert len(special) == 1
         assert special[0].departure_time == "10:00:00"
         assert special[0].line_name == "B"
+
+
+    def test_unknown_line_is_reported_on_a_date_without_service(
+        self, mini_gtfs_engine
+    ) -> None:
+        """Line resolution comes before the calendar, so ZZ is not just an empty day."""
+        with pytest.raises(gtfs_static.UnknownLineError):
+            gtfs_static.timetable(mini_gtfs_engine, STATION_ID, date(2030, 1, 1), line="ZZ")
 
 
 class TestMidnightCrossing:
@@ -89,6 +102,30 @@ class TestParentStationExpansion:
         assert len(station_wide) > len(single_platform)
         assert "07:15:00" in [d.departure_time for d in station_wide]
         assert "07:15:00" not in [d.departure_time for d in single_platform]
+
+
+class TestSeveralStops:
+    """A whole stop group is one query, with the same answer as its parts merged."""
+
+    def test_sequence_equals_the_union_of_single_calls(self, mini_gtfs_engine) -> None:
+        """Two platforms at once return what the two calls return together."""
+        both = gtfs_static.timetable(mini_gtfs_engine, [PLAT_A_ID, PLAT_B_ID], WEEKDAY_DATE)
+        apart = gtfs_static.timetable(
+            mini_gtfs_engine, PLAT_A_ID, WEEKDAY_DATE
+        ) + gtfs_static.timetable(mini_gtfs_engine, PLAT_B_ID, WEEKDAY_DATE)
+        assert sorted(d.trip_id for d in both) == sorted(d.trip_id for d in apart)
+        assert [d.departure_time for d in both] == sorted(d.departure_time for d in both)
+
+    def test_station_in_a_sequence_is_expanded_once(self, mini_gtfs_engine) -> None:
+        """A station next to one of its own platforms must not double its departures."""
+        mixed = gtfs_static.timetable(mini_gtfs_engine, [STATION_ID, PLAT_A_ID], WEEKDAY_DATE)
+        station = gtfs_static.timetable(mini_gtfs_engine, STATION_ID, WEEKDAY_DATE)
+        assert mixed == station
+
+    def test_unknown_stop_in_a_sequence_raises(self, mini_gtfs_engine) -> None:
+        """One bad id in the list is still an error, as it is on its own."""
+        with pytest.raises(ValueError, match="Unknown stop_id 'NOPE'"):
+            gtfs_static.timetable(mini_gtfs_engine, [PLAT_A_ID, "NOPE"], WEEKDAY_DATE)
 
 
 class TestLineStops:
@@ -157,6 +194,18 @@ class TestTimetableLineFilter:
         assert entries
         assert all(entry.line_name == "B" for entry in entries)
 
+    def test_line_short_name_matches_case_insensitively(self, mini_gtfs_engine) -> None:
+        """'b' must select tram B exactly as 'B' does."""
+        upper = gtfs_static.timetable(mini_gtfs_engine, PESSAC_ID, WEEKDAY_DATE, line="B")
+        lower = gtfs_static.timetable(mini_gtfs_engine, PESSAC_ID, WEEKDAY_DATE, line="b")
+        assert lower == upper
+        assert gtfs_static._resolve_route_id(mini_gtfs_engine, "b") == TRAM_ROUTE_ID
+
+    def test_unknown_line_raises_a_typed_error(self, mini_gtfs_engine) -> None:
+        """The tools catch exactly this subclass, so it must be what is raised."""
+        with pytest.raises(gtfs_static.UnknownLineError):
+            gtfs_static.timetable(mini_gtfs_engine, PLAT_B_ID, WEEKDAY_DATE, line="ZZZ")
+
     def test_unknown_line_raises_value_error(self, mini_gtfs_engine) -> None:
         """As with line_stops, an unmatched line filter is an error, not silence."""
         with pytest.raises(ValueError, match="No line found"):
@@ -173,3 +222,52 @@ def test_feed_info_reports_the_imported_counts(mini_gtfs_engine) -> None:
     info = gtfs_static.feed_info(mini_gtfs_engine)
     assert info["stop_count"] == 10
     assert info["route_count"] == 4
+
+
+class TestFindStopsLines:
+    """find_stop must say which lines serve each result, in one extra query."""
+
+    def test_station_aggregates_its_served_platforms_lines(self, mini_gtfs_engine) -> None:
+        """Only 'B' runs through the station's served platforms (A, B); C sees nothing."""
+        stops = gtfs_static.find_stops(mini_gtfs_engine, query="Quinconces")
+        by_id = {s.id: s for s in stops}
+        assert by_id[STATION_ID].lines == ["B"]
+
+    def test_unrelated_homonym_has_no_lines(self, mini_gtfs_engine) -> None:
+        """The isolated stop sharing the station's name serves no line at all."""
+        stops = gtfs_static.find_stops(mini_gtfs_engine, query="Quinconces")
+        by_id = {s.id: s for s in stops}
+        assert by_id["ISOLATED1"].lines == []
+
+    def test_repeated_trips_of_one_line_are_deduplicated(self, mini_gtfs_engine) -> None:
+        """Gambetta is served by six tram B trips, but 'B' must appear once."""
+        stops = gtfs_static.find_stops(mini_gtfs_engine, query="Gambetta")
+        by_id = {s.id: s for s in stops}
+        assert by_id[GAMBETTA1_ID].lines == ["B"]
+
+    def test_numeric_short_names_sort_before_alphabetic_ones(self) -> None:
+        """The same natural order as list_lines: '11' before 'B', by value."""
+        assert sorted(["B", "11", "4", "A"], key=gtfs_static._line_sort_key) == [
+            "4",
+            "11",
+            "A",
+            "B",
+        ]
+
+    def test_proximity_search_also_fills_in_lines(self, mini_gtfs_engine) -> None:
+        """The other search mode (lat/lon) gets the same treatment."""
+        stops = gtfs_static.find_stops(mini_gtfs_engine, lat=44.8412, lon=-0.5732, radius_m=200)
+        by_id = {s.id: s for s in stops}
+        assert by_id[PLAT_A_ID].lines == ["B"]
+
+    def test_platform_with_no_service_has_no_lines(self, mini_gtfs_engine) -> None:
+        """PLAT_C is on file but never scheduled: it must not claim a line."""
+        stops = gtfs_static.find_stops(mini_gtfs_engine, lat=44.8410, lon=-0.5734, radius_m=50)
+        by_id = {s.id: s for s in stops}
+        assert by_id[PLAT_C_ID].lines == []
+
+    def test_does_not_change_ranking_or_result_count(self, mini_gtfs_engine) -> None:
+        """Attaching lines must be purely additive: same stops, same order."""
+        expected_order = search_stops_by_name(mini_gtfs_engine, "Quinconces")
+        found = gtfs_static.find_stops(mini_gtfs_engine, query="Quinconces")
+        assert [s.id for s in found] == expected_order

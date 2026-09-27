@@ -15,9 +15,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from sqlalchemy import Engine, func, select
+from sqlalchemy import Engine, exists, func, select
 
 from .db import schema
+from .db.search import normalize_name
 from .models import ROUTE_TYPE_TO_MODE, Stop, TransportMode
 
 # Querying more platforms costs one SIRI request each, in parallel. Six covers
@@ -88,7 +89,8 @@ def _row_to_stop(row) -> Stop:
     )
 
 
-def _served_platforms(engine: Engine, *, name: str | None = None, ids: list[str] | None = None,
+def _served_platforms(engine: Engine, *, normalized: str | None = None,
+                      ids: list[str] | None = None,
                       limit: int = DEFAULT_GROUP_SIZE) -> list[Stop]:
     """List platforms that actually see service, most-served first.
 
@@ -96,8 +98,9 @@ def _served_platforms(engine: Engine, *, name: str | None = None, ids: list[str]
     ----------
     engine : Engine
         Database holding the imported GTFS cache.
-    name : str, optional
-        Exact stop name to match, case-insensitively.
+    normalized : str, optional
+        Normalised stop name to match exactly against ``name_normalized``,
+        so "Bègles" and "Begles" name the same platforms.
     ids : list of str, optional
         Explicit platform identifiers to rank.
     limit : int
@@ -132,8 +135,8 @@ def _served_platforms(engine: Engine, *, name: str | None = None, ids: list[str]
         .order_by(served.desc())
         .limit(limit)
     )
-    if name is not None:
-        query = query.where(func.lower(schema.stops.c.stop_name) == name.lower())
+    if normalized is not None:
+        query = query.where(schema.stops.c.name_normalized == normalized)
     if ids:
         query = query.where(schema.stops.c.stop_id.in_(ids))
 
@@ -177,7 +180,9 @@ def stop_group(
 
     Resolution order, most specific first: an exact stop identifier, a parent
     station (expanded to its platforms), an exact stop code, an exact name,
-    then a partial name match.
+    then a partial name match. Names are compared through
+    :func:`~infotbm_mcp.db.search.normalize_name`, like ``find_stop``, so
+    accents and case never decide whether a stop resolves.
 
     Parameters
     ----------
@@ -219,38 +224,43 @@ def stop_group(
                 return StopGroup(name=stop.name, stops=children)
         return StopGroup(name=stop.name, stops=[stop])
 
+    wanted = normalize_name(reference)
+    columns = (schema.stops.c.stop_name, schema.stops.c.name_normalized)
     with engine.connect() as conn:
-        by_code = conn.execute(
-            select(schema.stops.c.stop_name).where(
-                func.lower(schema.stops.c.stop_code) == reference.lower()
-            )
+        hit = conn.execute(
+            select(*columns).where(func.lower(schema.stops.c.stop_code) == reference.lower())
         ).first()
-        name = by_code.stop_name if by_code else None
 
-        if name is None:
-            # Exact name first, so "Gambetta" does not lose to "Gambetta - madd".
+        if hit is None and wanted:
+            # Exact name first, so "Gambetta" does not lose to "Gambetta - Madère".
             hit = conn.execute(
-                select(schema.stops.c.stop_name)
-                .where(func.lower(schema.stops.c.stop_name) == reference.lower())
+                select(*columns).where(schema.stops.c.name_normalized == wanted).limit(1)
+            ).first()
+
+        if hit is None and wanted:
+            # Shortest name containing the query, as db.search's LIKE fallback
+            # ranks it: a near-exact short name beats a long one that merely
+            # contains it. Only served stops qualify, otherwise the shortest
+            # hit could be a bare parent station and resolve to nothing.
+            served = exists().where(schema.stop_times.c.stop_id == schema.stops.c.stop_id)
+            hit = conn.execute(
+                select(*columns)
+                .where(schema.stops.c.name_normalized.like(f"%{wanted}%"), served)
+                .order_by(
+                    func.length(schema.stops.c.name_normalized),
+                    schema.stops.c.name_normalized,
+                )
                 .limit(1)
             ).first()
-            name = hit.stop_name if hit else None
 
-        if name is None:
-            hit = conn.execute(
-                select(schema.stops.c.stop_name)
-                .where(schema.stops.c.stop_name.ilike(f"%{reference}%"))
-                .limit(1)
-            ).first()
-            name = hit.stop_name if hit else None
-
-    if name is None:
+    if hit is None:
         return None
 
-    platforms = _served_platforms(engine, name=name, limit=limit)
+    normalized = hit.name_normalized or normalize_name(hit.stop_name)
+    platforms = _served_platforms(engine, normalized=normalized, limit=limit)
     if not platforms:
         return None
-    return StopGroup(name=name, stops=platforms)
+    return StopGroup(name=hit.stop_name, stops=platforms)
 
 
 def mode_lookup(engine: Engine) -> tuple[dict[str, TransportMode], dict[str, TransportMode]]:

@@ -52,6 +52,16 @@ _LOCK_WAIT_TIMEOUT = timedelta(seconds=60)
 #: Delay between polls while waiting for a concurrent import to finish.
 _LOCK_POLL_INTERVAL = 1.0
 
+#: Whether the last :func:`ensure_ready` call can vouch for the cache. False
+#: after an unreachable Mecatran, where the cache was trusted blind, and after
+#: losing the build lock to another instance, whose import may still be half
+#: done: the server reads this to retry soon instead of trusting the cache for
+#: a whole ``gtfs_check_interval``.
+freshness_verified = True
+# A Mecatran that answers HEAD without an ETag does so on every check; one
+# warning per process says it, a warning per check would only be noise.
+_warned_missing_etag = False
+
 
 @dataclass
 class ImportStats:
@@ -113,6 +123,33 @@ def download_gtfs(settings: Settings) -> Path:
     return destination
 
 
+def _head_etag(settings: Settings) -> tuple[bool, str | None]:
+    """Send the ``HEAD`` request and tell an outage from a missing header.
+
+    Parameters
+    ----------
+    settings : infotbm_mcp.config.Settings
+        Runtime configuration; provides the API key.
+
+    Returns
+    -------
+    tuple of (bool, str or None)
+        Whether Mecatran answered with a 2xx status, and the ``ETag`` with
+        surrounding quotes stripped (``None`` when absent or unreachable).
+    """
+    url = f"{GTFS_URL}?apiKey={settings.api_key}"
+    try:
+        with httpx.Client(timeout=settings.http_timeout) as client:
+            response = client.head(url)
+            response.raise_for_status()
+    except httpx.HTTPError as exc:
+        logger.warning("Could not reach Mecatran for HEAD %s: %s", url, exc)
+        return False, None
+
+    etag = response.headers.get("etag")
+    return True, (etag.strip('"') if etag else None)
+
+
 def remote_etag(settings: Settings) -> str | None:
     """Fetch the current ``ETag`` of the GTFS feed via ``HEAD``.
 
@@ -133,17 +170,7 @@ def remote_etag(settings: Settings) -> str | None:
         is not fatal: callers treat it as "cannot tell, assume unchanged"
         rather than forcing a re-download.
     """
-    url = f"{GTFS_URL}?apiKey={settings.api_key}"
-    try:
-        with httpx.Client(timeout=settings.http_timeout) as client:
-            response = client.head(url)
-            response.raise_for_status()
-    except httpx.HTTPError as exc:
-        logger.warning("Could not reach Mecatran for HEAD %s: %s", url, exc)
-        return None
-
-    etag = response.headers.get("etag")
-    return etag.strip('"') if etag else None
+    return _head_etag(settings)[1]
 
 
 def needs_import(engine: Engine, settings: Settings) -> bool:
@@ -164,6 +191,10 @@ def needs_import(engine: Engine, settings: Settings) -> bool:
         ``False`` when the stored data already matches the remote feed, or
         when Mecatran cannot be reached at all (in which case the existing
         cache, if any, is trusted rather than forcing a failing download).
+        That last case also sets :data:`freshness_verified` to False. A
+        Mecatran that answers without an ``ETag`` counts as verified: it was
+        reachable, and asking again a minute later would get the same
+        non-answer, so there is nothing to gain from a short retry.
     """
     schema.create_core_tables(engine)
     _ensure_feed_meta_row(engine)
@@ -175,11 +206,22 @@ def needs_import(engine: Engine, settings: Settings) -> bool:
             )
         ).first()
 
+    global freshness_verified, _warned_missing_etag
     if row is None or row.imported_at is None:
+        freshness_verified = True
         return True
 
-    remote = remote_etag(settings)
+    reachable, remote = _head_etag(settings)
+    freshness_verified = reachable
+    if not reachable:
+        return False
     if remote is None:
+        if not _warned_missing_etag:
+            logger.warning(
+                "Mecatran answered HEAD without an ETag; the GTFS cache cannot "
+                "be checked for updates and is kept as is"
+            )
+            _warned_missing_etag = True
         return False
     return row.etag != remote
 
@@ -221,6 +263,11 @@ def ensure_ready(engine: Engine, settings: Settings, force: bool = False) -> Imp
     pid = os.getpid()
     now = datetime.now(UTC)
     if not _try_acquire_lock(engine, pid, now):
+        # Whichever way the wait ends, this process did not see the import
+        # complete through its own eyes: on a timeout the tables may be half
+        # rebuilt. Flag it so the server rechecks in a minute, not an hour.
+        global freshness_verified
+        freshness_verified = False
         logger.info("Another process is already importing the GTFS feed; waiting for it")
         if _wait_for_lock_release(engine):
             logger.info("Concurrent GTFS import finished; nothing more to do here")

@@ -10,3 +10,5 @@ __pycache__/
 cache/
 .env
 RELEASE_NOTES.md
+dist/
+.claude/

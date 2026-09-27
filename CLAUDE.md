@@ -12,6 +12,8 @@ uv run pytest -k "lock" -q                 # one test by name
 uv run pytest -m db -q                     # cross-backend tests (see below)
 uv run ruff check .                        # lint (E,F,I,UP,B,D: docstrings enforced)
 uv run infotbm-mcp                         # run the server over stdio
+uv run infotbm-mcp --transport http        # or over HTTP (also --host, --port,
+                                            # INFOTBM_TRANSPORT/_HOST/_PORT)
 ```
 
 The whole suite is offline: `tests/conftest.py` builds a synthetic mini-GTFS
@@ -56,12 +58,33 @@ git tag -a v0.3.0 -m "v0.3.0" && git push origin v0.3.0
 ```
 
 [.github/workflows/release.yml](.github/workflows/release.yml) takes it from
-there: `git-cliff` regenerates `CHANGELOG.md` from the Conventional Commits
-history, pushes it back to `main`, and publishes the GitHub Release with the
-section for that one version as its body. Nothing is built or pushed to PyPI.
+there, in three jobs: `release` regenerates `CHANGELOG.md` from the
+Conventional Commits history with `git-cliff`, pushes it back to `main`, and
+publishes the GitHub Release with the section for that one version as its
+body; `build` checks out the exact tag (not `main`, which the changelog commit
+may have moved past) and runs `uv build`, failing if `hatch-vcs` resolves a
+dev version instead of the tag; `publish` uploads the built sdist and wheel to
+PyPI over OIDC trusted publishing (environment `pypi`, no stored API token),
+with `skip-existing: true` so re-running the workflow on an already-published
+tag is a no-op there instead of an upload error.
 
-The workflow refuses a tag that is not an ancestor of `main`, and builds nothing,
-so re-running it on an existing tag is harmless.
+Trusted publishing needs a one-time manual step on pypi.org before the first
+release can succeed: add a Trusted Publisher for owner `obeone`, repo
+`infotbm-mcp`, workflow `release.yml`, environment `pypi`, and create that
+`pypi` environment under this repo's GitHub Settings. Until that exists, the
+`publish` job's OIDC exchange is rejected even though `release` and `build`
+succeeded. Once it is in place, `uvx infotbm-mcp` and
+`claude mcp add infotbm -- uvx infotbm-mcp` work without cloning.
+
+`tag_regex` in `pyproject.toml` and the tag-shape check in `release.yml`
+accept pre-release suffixes too: `vX.Y.Z-rc1` or `vX.Y.Zrc1` (also `a`/`b`),
+with or without the hyphen; `git-cliff`'s `--latest` flag and
+`softprops/action-gh-release`'s `prerelease` flag both key off that same
+shape.
+
+The workflow still refuses a tag that is not an ancestor of `main`; the
+changelog commit step is itself a no-op when nothing changed, so re-running
+the whole workflow on an existing tag is safe end to end.
 
 Pick the number with SemVer, matched to the Conventional Commits types
 accumulated since the previous tag:
@@ -71,6 +94,10 @@ accumulated since the previous tag:
 | `feat:` (new tool, new parameter, new source) | minor | 0.1.0 → 0.2.0 |
 | `fix:`, `perf:`, `refactor:` | patch | 0.1.0 → 0.1.1 |
 | Breaking: a tool removed/renamed, a return format or env var changed | major | 0.1.0 → 1.0.0 |
+
+The `next_departures` fallback board (see Traps) is such a breaking change on
+this branch: its rendering changed from the timetable layout to a departure
+board, which is exactly the "return format changed" row above.
 
 Tool names, their parameters and their text output are the public API: an MCP
 client depends on all three. Renaming a column in the formatted output is a
@@ -112,10 +139,20 @@ server.py  →  resolve.py, sources/*  →  db/schema.py, db/search.py
 
 ### Lazy GTFS cache and the two-level lock
 
-`server.get_engine()` ([server.py:84](src/infotbm_mcp/server.py:84)) is the
+`server.get_engine()` ([server.py:192](src/infotbm_mcp/server.py:192)) is the
 single gate before any DB-backed source. It creates the one process-wide engine
-and runs `loader.ensure_ready()` in a worker thread. Nothing touches the DB at
-startup.
+and, at most, runs `loader.ensure_ready()` in a worker thread. Nothing touches
+the DB at startup.
+
+The freshness check itself (an HTTP HEAD to Mecatran) is throttled: it runs at
+most once per `Settings.gtfs_check_interval` seconds (env
+`INFOTBM_GTFS_CHECK_INTERVAL`, default 3600; 0 checks on every call). The first
+call in a process always checks. `loader.freshness_verified` says whether the
+last check actually proved something: a HEAD that never reached Mecatran, or a
+process that lost the build-lock race or timed out waiting for it, leaves it
+`False`, and `get_engine()` then retries after `_UNVERIFIED_RETRY_S` (60 s)
+instead of waiting out the full interval. A check that raised is not recorded
+at all, so it too is retried on the next call.
 
 Two locks, both necessary:
 
@@ -124,7 +161,7 @@ Two locks, both necessary:
    check.
 2. A row lock in `feed_meta` (`build_started_at` + `build_pid`): protects
    *multiple server instances* sharing one Postgres/MySQL database.
-   `_try_acquire_lock` ([loader.py:669](src/infotbm_mcp/db/loader.py:669)) is a
+   `_try_acquire_lock` ([loader.py:716](src/infotbm_mcp/db/loader.py:716)) is a
    single atomic conditional `UPDATE`, won iff `rowcount == 1`, which needs no
    backend-specific advisory-lock primitive. The loser polls for up to 60 s
    (`_LOCK_WAIT_TIMEOUT`) then serves whatever is cached. `LOCK_STALE_AFTER`
@@ -134,8 +171,17 @@ Freshness is a `HEAD` request comparing ETags, never a conditional `GET`:
 Mecatran always answers `200 OK` and ignores `If-None-Match`. A failed HEAD
 degrades to trusting the existing cache, not to an error.
 
-After a rebuild, `get_engine()` invalidates `_name_cache` and `_mode_cache`. Any
-new memo built from GTFS data must be invalidated in that same place.
+With several instances sharing one database, only the instance that actually
+imports gets `ImportStats` back from `ensure_ready()`; the others must still
+notice the rebuild. `get_engine()` re-reads `feed_meta.imported_at` after every
+check and compares it against `_last_imported_at`: whenever it moved,
+whichever instance moved it, `_name_cache` and `_mode_cache` are invalidated.
+Any new memo built from GTFS data must be invalidated at that same spot, not
+only on `stats is not None`.
+
+A FastMCP `lifespan` on `mcp` closes the process's shared `httpx.AsyncClient`
+(`cache.aclose_shared_client()`) when the server stops, so pooled connections
+are closed rather than left to the garbage collector.
 
 ### Three backends, one schema
 
@@ -169,18 +215,27 @@ so no query path normalizes on the fly.
 
 SIRI-Lite answers per platform only, never for a parent station, so querying one
 "obvious" platform silently shows a fraction of the real traffic. `StopGroup`
-([resolve.py:30](src/infotbm_mcp/resolve.py:30)) is the fix: the set of platforms
+([resolve.py:31](src/infotbm_mcp/resolve.py:31)) is the fix: the set of platforms
 a passenger means by one name.
 
 `stop_group()` resolves most-specific-first: exact `stop_id` (expanded to
 children if it is a station), then exact `stop_code`, then exact name (so
-"Gambetta" doesn't lose to "Gambetta - Madère"), then partial name. Platforms are
-ranked by scheduled call count, **platforms with zero service are dropped**, and
-the group is capped at `DEFAULT_GROUP_SIZE = 6` to bound the parallel SIRI fan-out.
+"Gambetta" doesn't lose to "Gambetta - Madère"), then partial name. The exact-
+and partial-name steps compare `normalize_name(reference)` against
+`stops.name_normalized` (the same column `find_stop` uses via `db/search.py`),
+so accents and case never decide whether a stop resolves: "Begles" finds
+"Bègles" the same way `find_stop("Begles")` already did. The partial step is
+restricted to stops with service, shortest normalized name first, mirroring
+`db.search`'s `LIKE` fallback. Platforms are ranked by scheduled call count,
+**platforms with zero service are dropped**, and the group is capped at
+`DEFAULT_GROUP_SIZE = 6` to bound the parallel SIRI fan-out.
 
-`gtfs_static._stop_ids_in_scope()` is a separate, simpler parent→children
-expansion used by `timetable()`/`first_last_departure()` on a raw `stop_id`. Do
-not conflate the two.
+`gtfs_static._stop_ids_in_scope()` / `_stop_ids_in_scope_many()` is a separate,
+simpler parent→children expansion used by `timetable()`/`first_last_departure()`
+on a raw `stop_id` or a sequence of them (`timetable()` itself now accepts one
+`stop_id` or a `Sequence[str]`, so a whole `StopGroup` is queried in one call
+instead of once per platform). Do not conflate this with `stop_group()`'s
+name resolution above.
 
 ## Traps
 
@@ -192,6 +247,23 @@ not conflate the two.
   `formatting._gtfs_clock()` converts back to a real clock plus "(next day)" at
   render time only. The conftest fixture deliberately contains 23:50 / 24:08 /
   25:22 at one platform to catch a naive sort.
+- **The service day rolls over at 04:00, not midnight.** Night runs after
+  midnight are still filed under yesterday's GTFS service date. Without an
+  explicit `service_date`, `timetable()` calls
+  `server._current_service_day(now)`, which returns yesterday's calendar date
+  before 04:00 Europe/Paris (`_SERVICE_DAY_ROLLOVER_HOUR`). An explicit date is
+  always taken as given.
+- **The `next_departures` fallback board is computed in UTC, on purpose.**
+  Two aware `datetime`s sharing one `Europe/Paris` tzinfo compare and add by
+  wall clock and ignore `fold`, so on the autumn DST change a departure that
+  actually left 40 minutes ago can still sort as upcoming, and on the spring
+  change a delay can produce a wall-clock time that does not exist (a
+  nonexistent 02:05). `server._gtfs_instant()` therefore returns a UTC instant,
+  and the cutoff, the delay arithmetic and the sort in
+  `_upcoming_from_schedule()` all stay in UTC; only `formatting` converts back
+  to local time for display. A trip's GTFS-RT delay is claimed by its earliest
+  run (even one that falls below the cutoff) so a later run of the same
+  `trip_id` does not inherit a stale delay.
 - **`apiKey` vs `AccountKey`.** The same Mecatran credential is sent as query
   param `apiKey` on GTFS endpoints and `AccountKey` on SIRI endpoints. Upstream
   inconsistency, not a typo here.
@@ -215,7 +287,19 @@ not conflate the two.
 - **SAEIV matching is heuristic and optional.** It joins to GTFS lines by fuzzy
   label matching plus a 500 m proximity match, and is documented to fail
   honestly (no match) rather than mismatch. Gated on `BM_API_TOKEN`; everything
-  else works identically without it.
+  else works identically without it. `_lines_layer()` caches `SV_LIGNE_A` for
+  an hour, but only a non-empty result: `_fetch_layer` folds every failure
+  into `[]`, and caching that would silently disable line labels and
+  enrichment for the full TTL after one timeout, so an empty layer is
+  returned without being stored and the next call retries.
+- **The shared HTTP client is one per event loop, and the timeout is per
+  request.** `cache.get_shared_client()` hands every source module one
+  `httpx.AsyncClient`, keyed on the running loop (so pytest-asyncio's
+  per-test loop and FastMCP's single production loop both stay correct); it
+  keeps httpx's default 5 s timeout and relies on every caller passing
+  `timeout=settings.http_timeout` (`INFOTBM_HTTP_TIMEOUT`) explicitly per
+  request, since `Settings` is built per call rather than once at import
+  time. Do not bake a timeout into the client itself.
 - `PUBLIC_MECATRAN_KEY` in `config.py` is a published public key, not a secret.
   `BM_API_TOKEN` is personal: keep it out of logs and commits.
 

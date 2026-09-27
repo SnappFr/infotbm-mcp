@@ -54,6 +54,13 @@ class Stop(BaseModel):
     distance_m: float | None = Field(
         default=None, description="Distance from the searched point, when searching by position"
     )
+    lines: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Short names of the lines serving this stop, in list_lines order. "
+            "Empty when not filled in by the caller (only find_stop does)."
+        ),
+    )
 
 
 class Line(BaseModel):
