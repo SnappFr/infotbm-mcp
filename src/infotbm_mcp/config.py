@@ -66,6 +66,14 @@ class Settings:
         The feed is regenerated about once a day, so checking its ``ETag`` on
         every tool call only adds a Mecatran round trip to each answer. Zero
         checks on every call.
+    transport : str
+        MCP transport `main()` starts by default: ``"stdio"`` or ``"http"``.
+        A CLI flag of the same name overrides this at startup; it never
+        affects a server already running.
+    host : str
+        Interface the HTTP transport binds to. Ignored for stdio.
+    port : int
+        Port the HTTP transport listens on. Ignored for stdio.
     """
 
     api_key: str = PUBLIC_MECATRAN_KEY
@@ -76,6 +84,9 @@ class Settings:
     alerts_ttl: int = 30
     http_timeout: float = 30.0
     gtfs_check_interval: int = 3600
+    transport: str = "stdio"
+    host: str = "127.0.0.1"
+    port: int = 8000
 
     @property
     def gtfs_archive(self) -> Path:
@@ -116,6 +127,9 @@ def load_settings() -> Settings:
         alerts_ttl=int(os.environ.get("INFOTBM_ALERTS_TTL", "30")),
         http_timeout=float(os.environ.get("INFOTBM_HTTP_TIMEOUT", "30")),
         gtfs_check_interval=int(os.environ.get("INFOTBM_GTFS_CHECK_INTERVAL", "3600")),
+        transport=os.environ.get("INFOTBM_TRANSPORT", "stdio"),
+        host=os.environ.get("INFOTBM_HOST", "127.0.0.1"),
+        port=int(os.environ.get("INFOTBM_PORT", "8000")),
     )
 
 
