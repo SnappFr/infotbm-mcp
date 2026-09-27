@@ -157,6 +157,18 @@ class TestTimetableLineFilter:
         assert entries
         assert all(entry.line_name == "B" for entry in entries)
 
+    def test_line_short_name_matches_case_insensitively(self, mini_gtfs_engine) -> None:
+        """'b' must select tram B exactly as 'B' does."""
+        upper = gtfs_static.timetable(mini_gtfs_engine, PESSAC_ID, WEEKDAY_DATE, line="B")
+        lower = gtfs_static.timetable(mini_gtfs_engine, PESSAC_ID, WEEKDAY_DATE, line="b")
+        assert lower == upper
+        assert gtfs_static._resolve_route_id(mini_gtfs_engine, "b") == TRAM_ROUTE_ID
+
+    def test_unknown_line_raises_a_typed_error(self, mini_gtfs_engine) -> None:
+        """The tools catch exactly this subclass, so it must be what is raised."""
+        with pytest.raises(gtfs_static.UnknownLineError):
+            gtfs_static.timetable(mini_gtfs_engine, PLAT_B_ID, WEEKDAY_DATE, line="ZZZ")
+
     def test_unknown_line_raises_value_error(self, mini_gtfs_engine) -> None:
         """As with line_stops, an unmatched line filter is an error, not silence."""
         with pytest.raises(ValueError, match="No line found"):

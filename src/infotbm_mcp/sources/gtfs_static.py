@@ -34,6 +34,15 @@ _WEEKDAY_COLUMNS = (
 )
 
 
+class UnknownLineError(ValueError):
+    """Raised when a line reference matches no route of the feed.
+
+    A subclass of :class:`ValueError`, so existing callers keep working, but
+    distinct enough that the MCP tools can turn exactly this case into a
+    "no line matches" message without swallowing unrelated errors.
+    """
+
+
 def find_stops(
     engine: Engine,
     query: str | None = None,
@@ -300,7 +309,10 @@ def _resolve_route_id(engine: Engine, line: str) -> str | None:
     """Resolve a line reference to its GTFS ``route_id``.
 
     Accepts either a ``route_id`` or a ``route_short_name`` (for example
-    ``"60"`` or ``"B"`` both resolve to Bordeaux's tram B).
+    ``"60"`` or ``"B"`` both resolve to Bordeaux's tram B). The short name is
+    matched case-insensitively, because people type "b" as readily as "B";
+    an exact-case match is still tried first so it wins when two names
+    differ only by case.
 
     Parameters
     ----------
@@ -323,6 +335,14 @@ def _resolve_route_id(engine: Engine, line: str) -> str | None:
 
         row = conn.execute(
             sa.select(schema.routes.c.route_id).where(schema.routes.c.route_short_name == line)
+        ).first()
+        if row is not None:
+            return row[0]
+
+        row = conn.execute(
+            sa.select(schema.routes.c.route_id).where(
+                sa.func.lower(schema.routes.c.route_short_name) == line.lower()
+            )
         ).first()
         return row[0] if row is not None else None
 
@@ -355,12 +375,12 @@ def line_stops(
 
     Raises
     ------
-    ValueError
+    UnknownLineError
         If `line` matches neither a ``route_id`` nor a ``route_short_name``.
     """
     route_id = _resolve_route_id(engine, line)
     if route_id is None:
-        raise ValueError(f"No line found matching route_id or short_name {line!r}")
+        raise UnknownLineError(f"No line found matching route_id or short_name {line!r}")
 
     with engine.connect() as conn:
         direction_rows = conn.execute(
@@ -586,8 +606,9 @@ def timetable(
     Raises
     ------
     ValueError
-        If `stop_id` does not exist, or `line` is given but matches neither
-        a ``route_id`` nor a ``route_short_name``.
+        If `stop_id` does not exist. :class:`UnknownLineError`, a subclass,
+        if `line` is given but matches neither a ``route_id`` nor a
+        ``route_short_name``.
     """
     stop_ids = _stop_ids_in_scope(engine, stop_id)
     active_services = _active_service_ids(engine, date)
@@ -598,7 +619,7 @@ def timetable(
     if line is not None:
         route_id = _resolve_route_id(engine, line)
         if route_id is None:
-            raise ValueError(f"No line found matching route_id or short_name {line!r}")
+            raise UnknownLineError(f"No line found matching route_id or short_name {line!r}")
 
     statement = (
         sa.select(
@@ -674,8 +695,9 @@ def first_last_departure(
     Raises
     ------
     ValueError
-        If `stop_id` does not exist, or `line` is given but matches neither
-        a ``route_id`` nor a ``route_short_name``.
+        If `stop_id` does not exist. :class:`UnknownLineError`, a subclass,
+        if `line` is given but matches neither a ``route_id`` nor a
+        ``route_short_name``.
     """
     departures = timetable(engine, stop_id, date, line=line, limit=None)
     if not departures:

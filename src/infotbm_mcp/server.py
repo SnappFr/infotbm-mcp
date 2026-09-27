@@ -75,6 +75,23 @@ _name_cache: tuple[dict[str, str], dict[str, str]] | None = None
 _mode_cache: tuple[dict[str, TransportMode], dict[str, TransportMode]] | None = None
 
 
+def _unknown_line(line: str) -> str:
+    """Return the guidance given when a line filter matches no route.
+
+    Parameters
+    ----------
+    line : str
+        The line reference the caller gave.
+
+    Returns
+    -------
+    str
+        One sentence pointing at ``list_lines``, shared by every tool taking a
+        line so the wording cannot drift between them.
+    """
+    return f"No line matches {line!r}. Try list_lines to see what exists."
+
+
 def get_settings() -> Settings:
     """Return the process-wide settings, loading them on first use.
 
@@ -384,9 +401,12 @@ async def next_departures(
     # board, flagged as timetable-only by the formatter.
     engine = await get_engine()
     today = datetime.now(PARIS).date()
-    scheduled = await asyncio.to_thread(
-        _timetable_for_group, engine, group, today, line, limit, direction
-    )
+    try:
+        scheduled = await asyncio.to_thread(
+            _timetable_for_group, engine, group, today, line, limit, direction
+        )
+    except gtfs_static.UnknownLineError:
+        return _unknown_line(line)
     if scheduled:
         return format_timetable(scheduled, group.name, today.isoformat())
     return format_departures(
@@ -421,9 +441,12 @@ async def line_stops(
 ) -> str:
     """List the stops served by a line, in order, for each direction."""
     engine = await get_engine()
-    by_direction = await asyncio.to_thread(gtfs_static.line_stops, engine, line, direction)
+    try:
+        by_direction = await asyncio.to_thread(gtfs_static.line_stops, engine, line, direction)
+    except gtfs_static.UnknownLineError:
+        return _unknown_line(line)
     if not by_direction:
-        return f"No line matches {line!r}. Try list_lines to see what exists."
+        return _unknown_line(line)
 
     all_lines = await asyncio.to_thread(gtfs_static.list_lines, engine, None)
     needle = line.casefold()
@@ -432,7 +455,7 @@ async def line_stops(
         None,
     )
     if described is None:
-        return f"No line matches {line!r}. Try list_lines to see what exists."
+        return _unknown_line(line)
 
     # The source keys directions by GTFS direction_id, which means nothing to a
     # reader. Label each one by its terminus instead.
@@ -472,12 +495,15 @@ async def timetable(
         return f"Invalid date {service_date!r}. Use the YYYY-MM-DD format."
 
     engine = await get_engine()
-    entries = await asyncio.to_thread(
-        _timetable_for_group, engine, group, day, line, limit, direction
-    )
-    full_day = await asyncio.to_thread(
-        _timetable_for_group, engine, group, day, line, None, direction
-    )
+    try:
+        entries = await asyncio.to_thread(
+            _timetable_for_group, engine, group, day, line, limit, direction
+        )
+        full_day = await asyncio.to_thread(
+            _timetable_for_group, engine, group, day, line, None, direction
+        )
+    except gtfs_static.UnknownLineError:
+        return _unknown_line(line)
     first = full_day[0] if full_day else None
     last = full_day[-1] if full_day else None
     return format_timetable(entries, group.name, day.isoformat(), first=first, last=last)

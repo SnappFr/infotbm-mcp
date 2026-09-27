@@ -125,6 +125,40 @@ class TestErrorMessages:
         assert "Invalid date" in out
 
 
+class TestUnknownLine:
+    """A line filter matching nothing must answer with guidance, not a tool error."""
+
+    async def test_timetable_with_an_unknown_line(self) -> None:
+        """An unmatched line on the timetable points at list_lines."""
+        out = await _call(
+            "timetable", stop=STATION_ID, service_date=WEEKDAY_DATE.isoformat(), line="ZZZ"
+        )
+        assert out == "No line matches 'ZZZ'. Try list_lines to see what exists."
+
+    async def test_timetable_with_a_lowercase_line(self) -> None:
+        """'b' is tram B, not an unknown line."""
+        out = await _call(
+            "timetable", stop=STATION_ID, service_date=WEEKDAY_DATE.isoformat(), line="b"
+        )
+        assert "No line matches" not in out
+        assert "Tram B" in out
+
+    async def test_line_stops_with_an_unknown_line(self) -> None:
+        """line_stops on a line that does not exist points at list_lines."""
+        out = await _call("line_stops", line="ZZZ")
+        assert out == "No line matches 'ZZZ'. Try list_lines to see what exists."
+
+    async def test_next_departures_fallback_with_an_unknown_line(self, monkeypatch) -> None:
+        """The timetable fallback must not crash on a line SIRI simply ignored."""
+
+        async def no_realtime(settings, stop_id, line=None, limit=10):
+            return []
+
+        monkeypatch.setattr(server.siri, "next_departures", no_realtime)
+        out = await _call("next_departures", stop=STATION_ID, line="ZZZ")
+        assert out == "No line matches 'ZZZ'. Try list_lines to see what exists."
+
+
 class TestTimetableDirectionFilter:
     """The direction filter must actually narrow a multi-platform stop's board."""
 
