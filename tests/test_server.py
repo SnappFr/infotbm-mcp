@@ -174,6 +174,34 @@ class TestTimetableDirectionFilter:
         assert "07:15" not in out
 
 
+class TestTimetableDefaultDate:
+    """Without a date, the timetable is that of the service day still running."""
+
+    async def test_before_4am_defaults_to_yesterdays_service_date(self, monkeypatch) -> None:
+        """At 00:30 the night runs still out belong to yesterday's timetable."""
+        monkeypatch.setattr(
+            server, "datetime", frozen_datetime(datetime(2026, 9, 16, 0, 30, tzinfo=PARIS))
+        )
+        out = await _call("timetable", stop=STATION_ID)
+        assert "timetable for 2026-09-15" in out
+
+    async def test_from_4am_defaults_to_todays_date(self, monkeypatch) -> None:
+        """Once the rollover hour has passed, today is today again."""
+        monkeypatch.setattr(
+            server, "datetime", frozen_datetime(datetime(2026, 9, 16, 4, 0, tzinfo=PARIS))
+        )
+        out = await _call("timetable", stop=STATION_ID)
+        assert "timetable for 2026-09-16" in out
+
+    async def test_an_explicit_date_is_taken_as_given(self, monkeypatch) -> None:
+        """The rollover only applies to the default, never to a date the caller gave."""
+        monkeypatch.setattr(
+            server, "datetime", frozen_datetime(datetime(2026, 9, 16, 0, 30, tzinfo=PARIS))
+        )
+        out = await _call("timetable", stop=STATION_ID, service_date="2026-09-16")
+        assert "timetable for 2026-09-16" in out
+
+
 class TestTimetableQueries:
     """The timetable tool must not re-run the same query per platform and per slice."""
 

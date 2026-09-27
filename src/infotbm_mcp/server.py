@@ -18,7 +18,7 @@ Two design choices are worth knowing before reading further:
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from time import monotonic
 from typing import Annotated
 
@@ -71,6 +71,11 @@ _next_check_at: float | None = None
 # because such a check proved nothing, but not zero, so an outage does not add
 # a full http_timeout to every tool call either.
 _UNVERIFIED_RETRY_S = 60.0
+# GTFS service days run past midnight (this feed writes night runs as 24:xx
+# up to 30:09:00), so at 00:30 the trams still running belong to yesterday's
+# timetable. 04:00 is the usual transit-day boundary: the network is quietest
+# then, and a caller wanting a later night run can still pass the date.
+_SERVICE_DAY_ROLLOVER_HOUR = 4
 _name_cache: tuple[dict[str, str], dict[str, str]] | None = None
 _mode_cache: tuple[dict[str, TransportMode], dict[str, TransportMode]] | None = None
 
@@ -317,6 +322,26 @@ def _timetable_for_group(engine, group: StopGroup, day, line, direction=None):
     return merged
 
 
+def _current_service_day(now: datetime) -> date:
+    """Return the GTFS service date a passenger means by "today".
+
+    Parameters
+    ----------
+    now : datetime
+        Current Europe/Paris time.
+
+    Returns
+    -------
+    datetime.date
+        The calendar date, or the previous one before
+        ``_SERVICE_DAY_ROLLOVER_HOUR``, when the night service still running
+        is listed under yesterday's service date.
+    """
+    if now.hour < _SERVICE_DAY_ROLLOVER_HOUR:
+        return now.date() - timedelta(days=1)
+    return now.date()
+
+
 @mcp.tool
 async def find_stop(
     query: Annotated[
@@ -472,7 +497,13 @@ async def line_stops(
 async def timetable(
     stop: Annotated[str, Field(description="Stop name or GTFS stop id")],
     service_date: Annotated[
-        str | None, Field(description="Date as YYYY-MM-DD; defaults to today")
+        str | None,
+        Field(
+            description=(
+                "Date as YYYY-MM-DD; defaults to the current service day: "
+                "before 04:00 that is yesterday's date"
+            )
+        ),
     ] = None,
     line: Annotated[str | None, Field(description="Restrict to one line, e.g. 'B'")] = None,
     direction: Annotated[
@@ -485,14 +516,20 @@ async def timetable(
 
     This answers questions like "what time is the last tram B towards Pessac
     on Sunday". It reads the printed timetable, not live data, so it works for
-    any date the feed covers.
+    any date the feed covers. Without a date it shows the current service
+    day, which before 04:00 is still yesterday's: night runs after midnight
+    belong to the previous day's timetable.
     """
     group = await _resolve_group(stop)
     if group is None:
         return f"No stop matches {stop!r}. Try find_stop to look it up."
 
     try:
-        day = date.fromisoformat(service_date) if service_date else datetime.now(PARIS).date()
+        day = (
+            date.fromisoformat(service_date)
+            if service_date
+            else _current_service_day(datetime.now(PARIS))
+        )
     except ValueError:
         return f"Invalid date {service_date!r}. Use the YYYY-MM-DD format."
 
