@@ -16,9 +16,15 @@ from fastmcp import Client
 
 from infotbm_mcp import server
 from infotbm_mcp.config import Settings
-from infotbm_mcp.models import Departure, ScheduledDeparture, TransportMode, VehiclePosition
+from infotbm_mcp.models import (
+    Departure,
+    ScheduledDeparture,
+    ServiceAlert,
+    TransportMode,
+    VehiclePosition,
+)
 
-from .conftest import STATION_ID, WEEKDAY_DATE, frozen_datetime
+from .conftest import BUS_STOP1_ID, STATION_ID, WEEKDAY_DATE, frozen_datetime
 
 PARIS = ZoneInfo("Europe/Paris")
 
@@ -55,6 +61,11 @@ def _wire_server_to_mini_gtfs(monkeypatch, mini_gtfs_engine, tmp_path):
         return {}
 
     monkeypatch.setattr(server.gtfs_rt, "trip_updates", no_trip_updates)
+
+    async def no_alerts(settings, line=None, route_names=None, active_only=True):
+        return []
+
+    monkeypatch.setattr(server.gtfs_rt, "service_alerts", no_alerts)
 
 
 async def _call(tool: str, **arguments) -> str:
@@ -191,6 +202,154 @@ class TestUnknownLine:
         monkeypatch.setattr(server.siri, "next_departures", no_realtime)
         out = await _call("next_departures", stop=STATION_ID, line="ZZZ")
         assert out == "No line matches 'ZZZ'. Try list_lines to see what exists."
+
+
+class TestServiceAlertsStopFilter:
+    """`stop` narrows service_alerts to the lines actually serving that stop."""
+
+    async def test_stop_filter_keeps_only_alerts_on_lines_serving_it(self, monkeypatch) -> None:
+        """Quinconces is served by tram B (route 60), not by bus 11 (route 11)."""
+
+        async def alerts(settings, line=None, route_names=None, active_only=True):
+            return [
+                ServiceAlert(id="tram", header="Travaux ligne B", line_ids=["60"]),
+                ServiceAlert(id="bus", header="Retards ligne 11", line_ids=["11"]),
+            ]
+
+        monkeypatch.setattr(server.gtfs_rt, "service_alerts", alerts)
+
+        out = await _call("service_alerts", stop=STATION_ID)
+
+        assert "Travaux ligne B" in out
+        assert "Retards ligne 11" not in out
+
+    async def test_stop_and_line_filters_combine_with_and(self, monkeypatch) -> None:
+        """A line filter that Quinconces's own line does not match yields nothing."""
+
+        async def alerts(settings, line=None, route_names=None, active_only=True):
+            # gtfs_rt.service_alerts itself applies the line filter; a filter
+            # for '11' at a call for STATION_ID (route 60) leaves nothing to
+            # even reach the stop filter, exactly like the real client would.
+            if line is not None and line.lower() != "11":
+                return []
+            return [ServiceAlert(id="bus", header="Retards ligne 11", line_ids=["11"])]
+
+        monkeypatch.setattr(server.gtfs_rt, "service_alerts", alerts)
+
+        out = await _call("service_alerts", stop=STATION_ID, line="11")
+
+        assert "No disruption" in out
+
+    async def test_matches_a_line_that_does_serve_the_stop(self, monkeypatch) -> None:
+        """Filtering the bus stop by its own line 11 keeps the alert."""
+
+        async def alerts(settings, line=None, route_names=None, active_only=True):
+            return [ServiceAlert(id="bus", header="Retards ligne 11", line_ids=["11"])]
+
+        monkeypatch.setattr(server.gtfs_rt, "service_alerts", alerts)
+
+        out = await _call("service_alerts", stop=BUS_STOP1_ID, line="11")
+
+        assert "Retards ligne 11" in out
+
+    async def test_stop_filter_also_keeps_an_alert_naming_the_stop_directly(
+        self, monkeypatch
+    ) -> None:
+        """A stop-scoped informed_entity (allowed by spec, rare in practice) still matches."""
+
+        async def alerts(settings, line=None, route_names=None, active_only=True):
+            return [ServiceAlert(id="closed", header="Arrêt fermé", stop_ids=[STATION_ID])]
+
+        monkeypatch.setattr(server.gtfs_rt, "service_alerts", alerts)
+
+        out = await _call("service_alerts", stop=STATION_ID)
+
+        assert "Arrêt fermé" in out
+
+    async def test_unknown_stop_reports_guidance(self) -> None:
+        """A stop matching nothing must return guidance, not an empty alert list."""
+        out = await _call("service_alerts", stop="NoSuchPlaceInBordeaux")
+        assert "No stop matches" in out
+
+
+class TestNextDeparturesAlerts:
+    """next_departures appends a compact Alerts section, never at the cost of the board."""
+
+    async def test_no_alert_adds_nothing(self) -> None:
+        """The default (alert-free) wiring must not print an Alerts section at all."""
+        out = await _call("next_departures", stop=STATION_ID)
+        assert "Alerts:" not in out
+
+    async def test_an_alert_on_the_stops_line_is_appended(self, monkeypatch) -> None:
+        """An alert on route 60 (tram B) must trail the Quinconces board."""
+
+        async def alerts(settings, line=None, route_names=None, active_only=True):
+            return [
+                ServiceAlert(
+                    id="a1", header="Travaux ligne B", effect="DETOUR", line_ids=["60"]
+                )
+            ]
+
+        monkeypatch.setattr(server.gtfs_rt, "service_alerts", alerts)
+
+        async def with_realtime(settings, stop_id, line=None, limit=10):
+            return [
+                Departure(
+                    line_name="B",
+                    line_id="60",
+                    destination="Pessac Centre",
+                    scheduled=datetime(2026, 9, 15, 7, 5, tzinfo=PARIS),
+                    expected=datetime(2026, 9, 15, 7, 5, tzinfo=PARIS),
+                    realtime=True,
+                )
+            ]
+
+        monkeypatch.setattr(server.siri, "next_departures", with_realtime)
+
+        out = await _call("next_departures", stop=STATION_ID)
+
+        assert "Alerts:" in out
+        assert "Travaux ligne B (detour)" in out
+
+    async def test_an_alert_on_an_unrelated_line_is_not_appended(self, monkeypatch) -> None:
+        """Bus 11's disruption must not show up on the (tram-only) Quinconces board."""
+
+        async def alerts(settings, line=None, route_names=None, active_only=True):
+            return [ServiceAlert(id="a1", header="Retards ligne 11", line_ids=["11"])]
+
+        monkeypatch.setattr(server.gtfs_rt, "service_alerts", alerts)
+
+        out = await _call("next_departures", stop=STATION_ID)
+
+        assert "Alerts:" not in out
+
+    async def test_an_alerts_outage_leaves_the_board_intact(self, monkeypatch) -> None:
+        """A broken alerts feed must not prevent the departure board from rendering."""
+
+        async def broken(settings, line=None, route_names=None, active_only=True):
+            raise server.gtfs_rt.GtfsRtError("feed down")
+
+        monkeypatch.setattr(server.gtfs_rt, "service_alerts", broken)
+
+        async def with_realtime(settings, stop_id, line=None, limit=10):
+            return [
+                Departure(
+                    line_name="B",
+                    line_id="60",
+                    destination="Pessac Centre",
+                    scheduled=datetime(2026, 9, 15, 7, 5, tzinfo=PARIS),
+                    expected=datetime(2026, 9, 15, 7, 5, tzinfo=PARIS),
+                    realtime=True,
+                )
+            ]
+
+        monkeypatch.setattr(server.siri, "next_departures", with_realtime)
+
+        out = await _call("next_departures", stop=STATION_ID)
+
+        assert "departures at" in out
+        assert "Pessac Centre" in out
+        assert "Alerts:" not in out
 
 
 class TestTimetableDirectionFilter:

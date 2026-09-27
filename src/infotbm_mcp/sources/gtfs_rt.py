@@ -15,7 +15,9 @@ credential):
 - ``alerts``: service disruptions, ~100 entities, French text only.
   ``informed_entity`` was checked live and always carries a ``route_id``,
   never a ``stop_id``: disruptions are scoped to lines, not individual
-  stops.
+  stops. ``service_alerts`` still parses a ``stop_id`` when present, since
+  the GTFS-RT specification allows one; server-side stop filtering widens
+  to the lines serving a stop to cover the case actually seen live.
 
 All three are parsed with :mod:`google.transit.gtfs_realtime_pb2` from the
 ``gtfs-realtime-bindings`` package.
@@ -327,8 +329,11 @@ async def service_alerts(
     list of ServiceAlert
         Disruptions with French text extracted from their
         ``TranslatedString`` fields. Every alert observed live scopes to
-        lines only (``informed_entity`` never carries a ``stop_id``), so
-        there is no stop-level filtering here.
+        lines only (``informed_entity`` never carries a ``stop_id`` in
+        practice), so this only filters by line; stop-level filtering is
+        layered on top by callers, in :mod:`infotbm_mcp.server`, using the
+        ``stop_id`` this still records on :attr:`ServiceAlert.stop_ids`
+        plus the routes serving that stop.
 
     Raises
     ------
@@ -349,6 +354,7 @@ async def service_alerts(
 
         route_ids = [ie.route_id for ie in alert.informed_entity if ie.route_id]
         line_names = [route_names.get(rid, rid) if route_names else rid for rid in route_ids]
+        stop_ids = [ie.stop_id for ie in alert.informed_entity if ie.stop_id]
 
         if line is not None and not any(name.lower() == line.lower() for name in line_names):
             continue
@@ -364,6 +370,7 @@ async def service_alerts(
                 cause=_CAUSE_NAMES.get(alert.cause),
                 line_ids=route_ids,
                 line_names=line_names,
+                stop_ids=stop_ids,
                 starts_at=starts_at,
                 ends_at=ends_at,
                 url=_entity_translation(alert.url),

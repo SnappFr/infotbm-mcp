@@ -210,6 +210,32 @@ def format_departures(
     return f"{header}\n\n{body}"
 
 
+def format_alert_summary(alerts: list[ServiceAlert]) -> str:
+    """Render a compact "Alerts" section, meant to trail a departure board.
+
+    Parameters
+    ----------
+    alerts : list of ServiceAlert
+        Alerts already filtered to the stop being displayed.
+
+    Returns
+    -------
+    str
+        Empty when there are none, so a caller can always append the result
+        without an extra check. Otherwise a header and one terse line per
+        alert (title plus effect), deliberately shorter than
+        :func:`format_alerts`: a passenger reading a departure board wants to
+        know something is disrupted, not the full French bulletin.
+    """
+    if not alerts:
+        return ""
+    lines = []
+    for alert in alerts:
+        effect = f" ({alert.effect.lower().replace('_', ' ')})" if alert.effect else ""
+        lines.append(f"  - {alert.header}{effect}")
+    return "\n\nAlerts:\n" + "\n".join(lines)
+
+
 def format_stops(stops: list[Stop], query: str | None = None) -> str:
     """Render stop search results.
 

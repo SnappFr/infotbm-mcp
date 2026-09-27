@@ -24,7 +24,7 @@ géré avec [uv](https://docs.astral.sh/uv/).
 | 📅 Horaires théoriques | Premier et dernier départ pour n'importe quelle date couverte par le flux |
 | 🚋 Exploration des lignes | Toutes les lignes, et tous les arrêts desservis, sens par sens |
 | 📍 Position des véhicules | Où se trouve un tram, un bus ou un bateau maintenant, éventuellement près d'un arrêt |
-| ⚠️ Perturbations | Les alertes en cours, publiées par ligne |
+| ⚠️ Perturbations | Les alertes en cours, publiées par ligne, filtrables par arrêt |
 | 🩺 Santé des flux | Fraîcheur de chaque source amont et du cache local, en un appel |
 | 💡 Prompts métier | Cinq prompts prêts à l'emploi, du « prochain départ » au « dernier tram pour rentrer » |
 | 🗄️ Cache multi-bases | SQLite par défaut, PostgreSQL et MySQL supportés |
@@ -57,12 +57,12 @@ tokens du JSON, et ça se relit tel quel).
 | Outil | Paramètres | Description |
 | --- | --- | --- |
 | `find_stop` | `query`, `latitude`, `longitude`, `radius_m`, `limit` | Trouver un arrêt par nom ou par code, ou lister les arrêts proches d'une position ; chaque résultat liste les lignes qui le desservent |
-| `next_departures` | `stop`, `line`, `direction`, `limit` | Prochains départs temps réel à un arrêt ; quand rien n'est en direct, repli sur un tableau des départs encore à venir (horaire théorique, marqués « scheduled only », avec les retards GTFS-RT connus) |
+| `next_departures` | `stop`, `line`, `direction`, `limit` | Prochains départs temps réel à un arrêt ; quand rien n'est en direct, repli sur un tableau des départs encore à venir (horaire théorique, marqués « scheduled only », avec les retards GTFS-RT connus) ; suivi d'une section « Alerts » compacte quand une perturbation touche cet arrêt |
 | `list_lines` | `mode` | Toutes les lignes, groupées par mode (`tram`, `bus`, `boat`) |
 | `line_stops` | `line`, `direction` | Les arrêts desservis par une ligne, dans l'ordre, sens par sens |
 | `timetable` | `stop`, `service_date`, `line`, `direction`, `limit` | Horaire théorique à un arrêt pour une date donnée (par défaut le jour de service en cours, qui reste hier avant 4h du matin), avec premier et dernier départ |
 | `vehicle_positions` | `line`, `near_stop` | Position actuelle des véhicules, filtrable par ligne ou par proximité |
-| `service_alerts` | `line` | Les perturbations en cours sur le réseau |
+| `service_alerts` | `line`, `stop` | Les perturbations en cours sur le réseau ; `stop` restreint aux lignes qui desservent cet arrêt (et à toute alerte qui nomme l'arrêt directement) |
 | `feed_status` | aucun | Fraîcheur de chaque source et état du cache local |
 
 Commencez par `find_stop` quand l'utilisateur nomme un lieu : les

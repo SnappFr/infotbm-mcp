@@ -15,6 +15,7 @@ from infotbm_mcp.formatting import (
     _delay_note,
     _gtfs_clock,
     _relative,
+    format_alert_summary,
     format_alerts,
     format_departures,
     format_lines,
@@ -300,3 +301,22 @@ class TestFormatAlerts:
     def test_no_alert_is_stated_plainly(self) -> None:
         """Silence must be reported as 'no disruption', not as an empty string."""
         assert "No disruption" in format_alerts([])
+
+
+class TestFormatAlertSummary:
+    """The compact section next_departures appends after its board."""
+
+    def test_empty_list_renders_as_nothing(self) -> None:
+        """No alert must add nothing to append to a departure board."""
+        assert format_alert_summary([]) == ""
+
+    def test_renders_one_terse_line_per_alert(self) -> None:
+        """A header plus its effect, one line each, under an 'Alerts' heading."""
+        alerts = [
+            ServiceAlert(id="a1", header="Travaux ligne B", effect="DETOUR"),
+            ServiceAlert(id="a2", header="Retards ligne B"),
+        ]
+        out = format_alert_summary(alerts)
+        assert out.startswith("\n\nAlerts:")
+        assert "  - Travaux ligne B (detour)" in out
+        assert "  - Retards ligne B" in out

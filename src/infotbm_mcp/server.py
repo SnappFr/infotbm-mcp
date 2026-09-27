@@ -35,6 +35,7 @@ from .config import Settings, load_settings, setup_logging
 from .db import loader, schema
 from .formatting import (
     PARIS,
+    format_alert_summary,
     format_alerts,
     format_departures,
     format_feed_status,
@@ -44,7 +45,7 @@ from .formatting import (
     format_timetable,
     format_vehicles,
 )
-from .models import Departure, FeedHealth, FeedStatus, TransportMode, VehiclePosition
+from .models import Departure, FeedHealth, FeedStatus, ServiceAlert, TransportMode, VehiclePosition
 from .prompts import register_prompts
 from .resolve import StopGroup, mode_lookup, stop_group
 from .sources import gtfs_rt, gtfs_static, saeiv, siri
@@ -404,6 +405,83 @@ def _matches_direction(destination: str | None, wanted: str | None) -> bool:
     return bool(destination) and wanted.casefold() in destination.casefold()
 
 
+def _filter_alerts_by_stop(
+    alerts: list[ServiceAlert], group: StopGroup, route_ids: set[str]
+) -> list[ServiceAlert]:
+    """Keep the alerts that plausibly affect one stop group.
+
+    An alert matches when it names one of the group's platforms or their
+    parent station directly (rare in practice; see
+    :mod:`infotbm_mcp.sources.gtfs_rt`), or when it names a route serving the
+    group. TBM alerts are documented to always scope to a line, never a stop,
+    so the route check is what actually does the work.
+
+    Parameters
+    ----------
+    alerts : list of ServiceAlert
+        Alerts already resolved (and, when a line filter was given, already
+        narrowed to it).
+    group : StopGroup
+        Platforms the caller means by "this stop".
+    route_ids : set of str
+        route_id values serving `group`, from
+        :func:`infotbm_mcp.sources.gtfs_static.routes_serving_stops`.
+
+    Returns
+    -------
+    list of ServiceAlert
+        The alerts affecting this stop group.
+    """
+    stop_ids = set(group.ids) | {s.parent_station for s in group.stops if s.parent_station}
+    return [
+        alert
+        for alert in alerts
+        if (set(alert.stop_ids) & stop_ids) or (set(alert.line_ids) & route_ids)
+    ]
+
+
+async def _stop_alerts(
+    settings: Settings, group: StopGroup, line: str | None
+) -> list[ServiceAlert]:
+    """Fetch the alerts affecting one stop group, never raising.
+
+    Feeds the "Alerts" section ``next_departures`` appends to its board. An
+    alerts outage must never break that board, unlike ``service_alerts``
+    (which reports a feed outage explicitly, since there a caller asked for
+    alerts specifically), so every failure here -- the alerts feed itself, or
+    resolving which routes serve the stop -- degrades to an empty list,
+    logged as a warning, mirroring the `saeiv` enrichment convention.
+
+    Parameters
+    ----------
+    settings : Settings
+        Runtime configuration.
+    group : StopGroup
+        Platforms to fetch alerts for.
+    line : str or None
+        Optional line filter, ANDed with the stop scope.
+
+    Returns
+    -------
+    list of ServiceAlert
+        The matching alerts, or an empty list on any failure (feed outage or
+        GTFS cache unavailable), each logged as a warning.
+    """
+    try:
+        route_names, _ = await _name_maps()
+        alerts = await gtfs_rt.service_alerts(settings, line=line, route_names=route_names)
+    except gtfs_rt.GtfsRtError as exc:
+        logger.warning("Alert feed unavailable for stop %s: %s", group.name, exc)
+        return []
+    try:
+        engine = await get_engine()
+        route_ids = await asyncio.to_thread(gtfs_static.routes_serving_stops, engine, group.ids)
+    except Exception as exc:  # noqa: BLE001 - alerts must never break the caller
+        logger.warning("Could not resolve routes for stop %s: %s", group.name, exc)
+        route_ids = set()
+    return _filter_alerts_by_stop(alerts, group, route_ids)
+
+
 def _timetable_for_group(engine, group: StopGroup, day, line, direction=None):
     """Merge the scheduled departures of every platform of a stop.
 
@@ -613,7 +691,9 @@ async def next_departures(
     feed answers per platform, so all of them are queried at once and merged.
     Falls back to the printed timetable when the live feed has nothing,
     listing what is still scheduled from now on (marked "scheduled only"),
-    with GTFS-RT delays applied where that feed knows them.
+    with GTFS-RT delays applied where that feed knows them. An "Alerts"
+    section trails the board when a disruption affects this stop or the
+    `line` filter given; an alerts outage never hides the board itself.
     """
     group = await _resolve_group(stop)
     if group is None:
@@ -630,7 +710,14 @@ async def next_departures(
             logger.warning("SIRI unavailable for stop %s: %s", stop_id, exc)
             return []
 
-    batches = await asyncio.gather(*(one(stop_id) for stop_id in group.ids))
+    # Alerts are fetched alongside the SIRI calls, not after them: neither
+    # depends on the other, and the alerts feed swallows its own failures
+    # (see _stop_alerts), so it can never slow down or break the board.
+    batches, alerts = await asyncio.gather(
+        asyncio.gather(*(one(stop_id) for stop_id in group.ids)),
+        _stop_alerts(settings, group, line),
+    )
+    alert_summary = format_alert_summary(alerts)
 
     # The same vehicle can be reported by two adjacent platforms of the same
     # station; keep one entry per line, destination and time.
@@ -649,8 +736,9 @@ async def next_departures(
             break
 
     if merged:
-        return format_departures(
-            merged, group.name, group.primary.id, platforms=len(group.stops)
+        return (
+            format_departures(merged, group.name, group.primary.id, platforms=len(group.stops))
+            + alert_summary
         )
 
     # Nothing from SIRI: show what the timetable says is still to come rather
@@ -669,8 +757,11 @@ async def next_departures(
         )
     except gtfs_static.UnknownLineError:
         return _unknown_line(line)
-    return format_departures(
-        upcoming, group.name, group.primary.id, now=now, platforms=len(group.stops)
+    return (
+        format_departures(
+            upcoming, group.name, group.primary.id, now=now, platforms=len(group.stops)
+        )
+        + alert_summary
     )
 
 
@@ -835,11 +926,18 @@ async def vehicle_positions(
 @mcp.tool(annotations=_annotations("Service alerts"))
 async def service_alerts(
     line: Annotated[str | None, Field(description="Restrict to one line, e.g. 'C'")] = None,
+    stop: Annotated[
+        str | None,
+        Field(description="Restrict to alerts affecting one stop, by name or GTFS stop id"),
+    ] = None,
 ) -> str:
     """List current disruptions on the network.
 
     TBM publishes disruptions per line, never per stop, so a quiet answer for
-    a line means that line is running normally.
+    a line means that line is running normally. Passing `stop` narrows this to
+    the lines serving that stop (resolved to its platform group, like every
+    other stop argument here), plus any alert that happens to name the stop
+    directly; combined with `line`, both filters must match.
     """
     settings = get_settings()
     route_names, _ = await _name_maps()
@@ -847,6 +945,15 @@ async def service_alerts(
         alerts = await gtfs_rt.service_alerts(settings, line=line, route_names=route_names)
     except gtfs_rt.GtfsRtError as exc:
         return f"Alert feed unavailable: {exc}"
+
+    if stop:
+        group = await _resolve_group(stop)
+        if group is None:
+            return f"No stop matches {stop!r}. Try find_stop to look it up."
+        engine = await get_engine()
+        route_ids = await asyncio.to_thread(gtfs_static.routes_serving_stops, engine, group.ids)
+        alerts = _filter_alerts_by_stop(alerts, group, route_ids)
+
     return format_alerts(alerts)
 
 
