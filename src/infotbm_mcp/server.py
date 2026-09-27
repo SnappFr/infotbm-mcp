@@ -36,10 +36,12 @@ from .db import loader, schema
 from .formatting import (
     PARIS,
     format_alerts,
+    format_bike_stations,
     format_departures,
     format_feed_status,
     format_line_stops,
     format_lines,
+    format_park_and_ride,
     format_stops,
     format_timetable,
     format_vehicles,
@@ -47,7 +49,7 @@ from .formatting import (
 from .models import Departure, FeedHealth, FeedStatus, TransportMode, VehiclePosition
 from .prompts import register_prompts
 from .resolve import StopGroup, mode_lookup, stop_group
-from .sources import gtfs_rt, gtfs_static, saeiv, siri
+from .sources import bm_opendata, gtfs_rt, gtfs_static, saeiv, siri
 
 logger = setup_logging()
 
@@ -95,14 +97,16 @@ def _annotations(title: str) -> ToolAnnotations:
     """Build the MCP annotations shared by every tool in this module.
 
     Every tool here only reads: none writes to the GTFS cache, SIRI, GTFS-RT
-    or SAEIV, so ``readOnlyHint``/``destructiveHint``/``idempotentHint`` are
-    the same for all eight and only ``title`` varies. ``openWorldHint`` is
-    fixed ``True`` too: the four real-time tools (next_departures,
-    vehicle_positions, service_alerts, feed_status) call live upstream feeds
-    directly, and the four GTFS-backed ones (find_stop, list_lines,
+    or the Bordeaux Métropole open-data layers, so
+    ``readOnlyHint``/``destructiveHint``/``idempotentHint`` are the same for
+    every tool and only ``title`` varies. ``openWorldHint`` is fixed ``True``
+    too: the real-time tools (next_departures, vehicle_positions,
+    service_alerts, feed_status, bike_stations, park_and_ride) call live
+    upstream feeds directly, and the GTFS-backed ones (find_stop, list_lines,
     line_stops, timetable) go through :func:`get_engine`, which can itself
-    trigger a fresh HTTP download of the static feed from Mecatran. All eight
-    can therefore reach outside this process, so none is a closed-world tool.
+    trigger a fresh HTTP download of the static feed from Mecatran. Every
+    tool can therefore reach outside this process, so none is a closed-world
+    tool.
 
     Parameters
     ----------
@@ -830,6 +834,116 @@ async def vehicle_positions(
     # without one this returns the list untouched.
     vehicles = await saeiv.enrich_vehicles(settings, vehicles)
     return format_vehicles(vehicles)
+
+
+async def _resolve_position(near: str) -> tuple[float, float] | str:
+    """Turn a stop or place name into coordinates, or an explanation why not.
+
+    Shared by :func:`bike_stations` and :func:`park_and_ride`, both of which
+    accept a `near` place name the same way `vehicle_positions` accepts
+    `near_stop`.
+
+    Parameters
+    ----------
+    near : str
+        A stop name or GTFS stop id, e.g. "Quinconces".
+
+    Returns
+    -------
+    tuple of (float, float) or str
+        ``(latitude, longitude)`` of the busiest platform with a known
+        position, or a one-line message to return as-is when nothing
+        resolves.
+    """
+    group = await _resolve_group(near)
+    if group is None:
+        return f"No stop matches {near!r}. Try find_stop to look it up."
+    anchor = next((s for s in group.stops if s.lat is not None and s.lon is not None), None)
+    if anchor is None:
+        return f"No stop with a known position matches {near!r}."
+    return anchor.lat, anchor.lon
+
+
+_BM_OPENDATA_DISABLED_MESSAGE = (
+    "This needs a Bordeaux Métropole open-data token. Set BM_API_TOKEN to enable it "
+    "(see README) — the server works normally without it, just without this tool."
+)
+
+
+@mcp.tool(annotations=_annotations("Bike stations"))
+async def bike_stations(
+    near: Annotated[
+        str | None, Field(description="Stop or place name to search around, e.g. 'Quinconces'")
+    ] = None,
+    latitude: Annotated[float | None, Field(description="Latitude to search around")] = None,
+    longitude: Annotated[float | None, Field(description="Longitude to search around")] = None,
+    radius_m: Annotated[int, Field(description="Search radius in metres", ge=50, le=5000)] = 500,
+    limit: Annotated[int, Field(description="Maximum results", ge=1, le=50)] = 10,
+) -> str:
+    """List V³ (VCub) self-service bike stations, with bikes and free docks.
+
+    Reports bikes ready to rent (classic and electric, when the station
+    reports the split) and free docks to return one. Bordeaux Métropole open
+    data, refreshed roughly every minute; needs BM_API_TOKEN.
+    """
+    settings = get_settings()
+    if not bm_opendata.is_enabled(settings):
+        return _BM_OPENDATA_DISABLED_MESSAGE
+
+    lat, lon = latitude, longitude
+    if near is not None:
+        resolved = await _resolve_position(near)
+        if isinstance(resolved, str):
+            return resolved
+        lat, lon = resolved
+
+    stations = await bm_opendata.bike_stations(settings, lat, lon, radius_m, limit)
+    return format_bike_stations(stations, near=near)
+
+
+@mcp.tool(annotations=_annotations("Park and ride"))
+async def park_and_ride(
+    near: Annotated[
+        str | None, Field(description="Stop or place name to search around, e.g. 'Quinconces'")
+    ] = None,
+    latitude: Annotated[float | None, Field(description="Latitude to search around")] = None,
+    longitude: Annotated[float | None, Field(description="Longitude to search around")] = None,
+    radius_m: Annotated[
+        int, Field(description="Search radius in metres", ge=50, le=20000)
+    ] = 2000,
+    limit: Annotated[int, Field(description="Maximum results", ge=1, le=50)] = 10,
+    include_paid_parking: Annotated[
+        bool,
+        Field(
+            description=(
+                "Include ordinary paid car parks, not just parc-relais (P+R). "
+                "Off by default: the underlying layer mixes both."
+            )
+        ),
+    ] = False,
+) -> str:
+    """List parc-relais (P+R) occupancy: free spaces, capacity and status.
+
+    P+R lots sit further from the centre than a typical stop, hence the wider
+    default radius. Set include_paid_parking to also see ordinary paid car
+    parks. Bordeaux Métropole open data, refreshed roughly every minute;
+    needs BM_API_TOKEN.
+    """
+    settings = get_settings()
+    if not bm_opendata.is_enabled(settings):
+        return _BM_OPENDATA_DISABLED_MESSAGE
+
+    lat, lon = latitude, longitude
+    if near is not None:
+        resolved = await _resolve_position(near)
+        if isinstance(resolved, str):
+            return resolved
+        lat, lon = resolved
+
+    parkings = await bm_opendata.park_and_ride(
+        settings, lat, lon, radius_m, limit, park_and_ride_only=not include_paid_parking
+    )
+    return format_park_and_ride(parkings, near=near)
 
 
 @mcp.tool(annotations=_annotations("Service alerts"))

@@ -521,14 +521,81 @@ class TestListLines:
         assert "Tram" in out
 
 
+class TestBikeStationsAndParkAndRide:
+    """The two Bordeaux Métropole open-data tools, gated on BM_API_TOKEN."""
+
+    def _enable_token(self, monkeypatch) -> None:
+        """Swap in a Settings carrying a (fake) BM_API_TOKEN.
+
+        Settings is a frozen dataclass, so the token cannot be patched in
+        place; a whole new instance replaces `server._settings` instead.
+        """
+        import dataclasses
+
+        monkeypatch.setattr(
+            server, "_settings", dataclasses.replace(server._settings, saeiv_token="fake-token")
+        )
+
+    async def test_bike_stations_without_a_token_explains_how_to_enable_it(self) -> None:
+        """The default test settings carry no token: a one-line explanation, not an error."""
+        out = await _call("bike_stations")
+        assert "BM_API_TOKEN" in out
+
+    async def test_park_and_ride_without_a_token_explains_how_to_enable_it(self) -> None:
+        """Same explanation for the other open-data tool."""
+        out = await _call("park_and_ride")
+        assert "BM_API_TOKEN" in out
+
+    async def test_bike_stations_resolves_near_to_a_stops_position(self, monkeypatch) -> None:
+        """`near` is resolved through the normal stop lookup, then passed as coordinates."""
+        self._enable_token(monkeypatch)
+        seen: dict = {}
+
+        async def fake_bike_stations(settings, latitude, longitude, radius_m, limit):
+            seen.update(latitude=latitude, longitude=longitude, radius_m=radius_m, limit=limit)
+            return []
+
+        monkeypatch.setattr(server.bm_opendata, "bike_stations", fake_bike_stations)
+
+        out = await _call("bike_stations", near=STATION_ID)
+
+        # STATION_ID expands to its platforms; PLAT_A is the busiest one.
+        assert seen["latitude"] == pytest.approx(44.8413)
+        assert seen["longitude"] == pytest.approx(-0.5731)
+        assert "No bike station found" in out
+
+    async def test_bike_stations_reports_an_unknown_stop(self, monkeypatch) -> None:
+        """A `near` value matching no stop must not reach the open-data source at all."""
+        self._enable_token(monkeypatch)
+        out = await _call("bike_stations", near="Nowhere At All")
+        assert "No stop matches" in out
+
+    async def test_park_and_ride_defaults_to_park_and_ride_only(self, monkeypatch) -> None:
+        """The include_paid_parking flag must reach the source as park_and_ride_only."""
+        self._enable_token(monkeypatch)
+        seen: dict = {}
+
+        async def fake_park_and_ride(settings, latitude, longitude, radius_m, limit, **kwargs):
+            seen.update(kwargs)
+            return []
+
+        monkeypatch.setattr(server.bm_opendata, "park_and_ride", fake_park_and_ride)
+
+        await _call("park_and_ride")
+        assert seen["park_and_ride_only"] is True
+
+        await _call("park_and_ride", include_paid_parking=True)
+        assert seen["park_and_ride_only"] is False
+
+
 class TestToolAnnotations:
     """Every tool is read-only: no tool here writes to any store it touches."""
 
     async def test_every_tool_is_annotated_read_only(self) -> None:
-        """All eight registered tools advertise the read-only MCP hints."""
+        """All ten registered tools advertise the read-only MCP hints."""
         async with Client(server.mcp) as client:
             tools = await client.list_tools()
-        assert len(tools) == 8
+        assert len(tools) == 10
         for tool in tools:
             assert tool.annotations is not None, tool.name
             assert tool.annotations.read_only_hint is True, tool.name

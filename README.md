@@ -25,6 +25,8 @@ géré avec [uv](https://docs.astral.sh/uv/).
 | 🚋 Exploration des lignes | Toutes les lignes, et tous les arrêts desservis, sens par sens |
 | 📍 Position des véhicules | Où se trouve un tram, un bus ou un bateau maintenant, éventuellement près d'un arrêt |
 | ⚠️ Perturbations | Les alertes en cours, publiées par ligne |
+| 🚲 Stations V³ (VCub) | Vélos disponibles (classiques/électriques) et bornes libres, autour d'un arrêt ou d'une position |
+| 🅿️ Parcs relais (P+R) | Places libres et capacité des parcs relais, ou des parkings payants ordinaires |
 | 🩺 Santé des flux | Fraîcheur de chaque source amont et du cache local, en un appel |
 | 💡 Prompts métier | Cinq prompts prêts à l'emploi, du « prochain départ » au « dernier tram pour rentrer » |
 | 🗄️ Cache multi-bases | SQLite par défaut, PostgreSQL et MySQL supportés |
@@ -51,7 +53,7 @@ fois.
 
 ## 🔧 Outils
 
-Huit outils MCP, qui renvoient tous du texte brut (environ un tiers des
+Dix outils MCP, qui renvoient tous du texte brut (environ un tiers des
 tokens du JSON, et ça se relit tel quel).
 
 | Outil | Paramètres | Description |
@@ -63,6 +65,8 @@ tokens du JSON, et ça se relit tel quel).
 | `timetable` | `stop`, `service_date`, `line`, `direction`, `limit` | Horaire théorique à un arrêt pour une date donnée (par défaut le jour de service en cours, qui reste hier avant 4h du matin), avec premier et dernier départ |
 | `vehicle_positions` | `line`, `near_stop` | Position actuelle des véhicules, filtrable par ligne ou par proximité |
 | `service_alerts` | `line` | Les perturbations en cours sur le réseau |
+| `bike_stations` | `near`, `latitude`, `longitude`, `radius_m`, `limit` | Stations V³ (VCub) : vélos disponibles (classiques/électriques) et bornes libres ; nécessite `BM_API_TOKEN` |
+| `park_and_ride` | `near`, `latitude`, `longitude`, `radius_m`, `limit`, `include_paid_parking` | Occupation des parcs relais (P+R) : places libres, capacité, statut ; nécessite `BM_API_TOKEN` |
 | `feed_status` | aucun | Fraîcheur de chaque source et état du cache local |
 
 Commencez par `find_stop` quand l'utilisateur nomme un lieu : les
@@ -122,12 +126,19 @@ identifiant est envoyé en tant que `apiKey` sur les endpoints GTFS et en
 tant que `AccountKey` sur les endpoints SIRI. C'est une vraie incohérence
 entre les deux services, pas un bug d'ici.
 
-Une source optionnelle enrichit les positions de véhicules : le SAEIV de
-Bordeaux Métropole, via l'API XtraData sur `data.bordeaux-metropole.fr`.
-Elle fournit le retard en secondes et l'accessibilité PMR. Elle demande une
-clé personnelle dans `BM_API_TOKEN`, à demander sur
-[data.bordeaux-metropole.fr/opendata/key](https://data.bordeaux-metropole.fr/opendata/key).
-Sans elle, tout le reste fonctionne à l'identique.
+Des sources optionnelles, toutes sur la même API XtraData de Bordeaux
+Métropole (`data.bordeaux-metropole.fr`) et gardées par la même clé
+personnelle `BM_API_TOKEN`, à demander sur
+[data.bordeaux-metropole.fr/opendata/key](https://data.bordeaux-metropole.fr/opendata/key) :
+
+- le SAEIV, qui enrichit les positions de véhicules avec le retard en
+  secondes et l'accessibilité PMR ;
+- `CI_VCUB_P`, les stations V³ (VCub), pour `bike_stations` ;
+- `ST_PARK_P`, les parkings et parcs relais, pour `park_and_ride`.
+
+Sans cette clé, tout le reste fonctionne à l'identique ; `bike_stations` et
+`park_and_ride` répondent alors une phrase expliquant comment l'activer,
+plutôt qu'une réponse vide.
 
 Le cache GTFS se construit à la demande, au premier appel d'outil qui en a
 besoin (une trentaine de secondes), jamais au démarrage. Les rafraîchissements
@@ -142,8 +153,8 @@ option.
   `transfers.txt` est absent du flux.
 - Les perturbations sont publiées par ligne, jamais par arrêt.
 - Le taux de remplissage des véhicules n'est jamais remonté par le flux.
-- Le vélo en libre-service (GBFS) et les parcs relais ne sont pas encore
-  exposés.
+- `park_and_ride` distingue P+R et parking payant ordinaire par le champ
+  `ta_type`/`np_pr` de `ST_PARK_P`, faute de booléen dédié dans la couche.
 
 ---
 
@@ -195,7 +206,7 @@ Toute la configuration passe par des variables d'environnement, lues dans
 | Variable | Défaut | Description |
 | --- | --- | --- |
 | `TBM_API_KEY` | clé Mecatran publique | À surcharger seulement si Keolis fait tourner la clé partagée |
-| `BM_API_TOKEN` | non définie | Clé XtraData personnelle, active l'enrichissement SAEIV (retard, PMR) |
+| `BM_API_TOKEN` | non définie | Clé XtraData personnelle : active l'enrichissement SAEIV (retard, PMR) ainsi que `bike_stations` et `park_and_ride` |
 | `DATABASE_URL` | SQLite dans `INFOTBM_CACHE_DIR` | URL SQLAlchemy : SQLite, PostgreSQL ou MySQL |
 | `INFOTBM_CACHE_DIR` | `$XDG_CACHE_HOME/infotbm-mcp` (ou `~/.cache/infotbm-mcp`) | Dossier de l'archive GTFS téléchargée et du fichier SQLite par défaut |
 | `INFOTBM_VEHICLES_TTL` | `15` | Durée de cache, en secondes, d'une réponse de positions GTFS-RT |
@@ -274,7 +285,7 @@ donc vert sans rien lancer.
 
 ```mermaid
 flowchart TB
-    User[Client LLM / MCP] --> Server[Serveur FastMCP<br/>8 outils, 5 prompts]
+    User[Client LLM / MCP] --> Server[Serveur FastMCP<br/>10 outils, 5 prompts]
 
     subgraph Resolution
         Server --> Resolve[resolve.py<br/>nom vers groupe de quais]
@@ -286,8 +297,10 @@ flowchart TB
         SIRI[SIRI-Lite 2.0<br/>prochains départs]
     end
 
-    subgraph Optionnel
+    subgraph "Optionnel (BM_API_TOKEN)"
         SAEIV[SAEIV XtraData<br/>data.bordeaux-metropole.fr]
+        VCUB[CI_VCUB_P<br/>stations V³]
+        PARK[ST_PARK_P<br/>parkings / P+R]
     end
 
     Resolve --> Cache[(SQLite / PostgreSQL / MySQL<br/>cache GTFS construit à la demande)]
@@ -295,6 +308,8 @@ flowchart TB
     Server --> GTFSRT
     Server --> SIRI
     Server --> SAEIV
+    Server --> VCUB
+    Server --> PARK
     SAEIV -.->|retard, PMR| Server
 ```
 
