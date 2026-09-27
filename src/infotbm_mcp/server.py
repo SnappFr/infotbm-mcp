@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, time, timedelta
 from time import monotonic
 from typing import Annotated
@@ -28,6 +29,7 @@ from fastmcp import FastMCP
 from pydantic import Field
 from sqlalchemy import Engine, create_engine, select
 
+from .cache import aclose_shared_client
 from .config import Settings, load_settings, setup_logging
 from .db import loader, schema
 from .formatting import (
@@ -48,8 +50,32 @@ from .sources import gtfs_rt, gtfs_static, saeiv, siri
 
 logger = setup_logging()
 
+
+@asynccontextmanager
+async def _lifespan(server: FastMCP) -> AsyncIterator[dict]:
+    """Close the shared HTTP client when the server stops.
+
+    Parameters
+    ----------
+    server : FastMCP
+        The server being run; unused, but part of FastMCP's lifespan contract.
+
+    Yields
+    ------
+    dict
+        An empty lifespan context, as FastMCP's default lifespan yields.
+    """
+    try:
+        yield {}
+    finally:
+        # The client's pooled connections belong to the server's loop, so
+        # they are closed on it rather than left to the garbage collector.
+        await aclose_shared_client()
+
+
 mcp = FastMCP(
     name="infotbm",
+    lifespan=_lifespan,
     instructions=(
         "Public transport for Bordeaux Métropole (TBM network: tram, bus and "
         "BatCub boats). Use find_stop first when the user names a place, then "

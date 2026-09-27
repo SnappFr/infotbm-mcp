@@ -146,11 +146,11 @@ async def get_shared_client() -> httpx.AsyncClient:
 
     The client is created lazily on first use and reused across calls, so
     source modules stop paying for a fresh TLS handshake on every request.
-    It carries no ``timeout``: callers pass ``timeout=settings.http_timeout``
-    on each request instead, since :class:`~infotbm_mcp.config.Settings` is
-    built per call, not once at import time, and baking a timeout into the
-    client would freeze whatever value happened to be current when the
-    client was first created.
+    It keeps httpx's default 5 s timeout, which no request relies on: every
+    caller passes ``timeout=settings.http_timeout`` explicitly, since
+    :class:`~infotbm_mcp.config.Settings` is built per call, not once at
+    import time, and baking a timeout into the client would freeze whatever
+    value happened to be current when the client was first created.
 
     Returns
     -------
@@ -166,16 +166,46 @@ async def get_shared_client() -> httpx.AsyncClient:
     if _shared_client is not None and _shared_client_loop is loop:
         return _shared_client
 
-    if _shared_client is not None:
-        # The old client's connections and internal locks belong to a loop
-        # that is not this one, and may already be closed (pytest-asyncio
-        # closes each test's loop). Closing across loops can itself raise;
-        # that must never stop a fresh client from being handed back.
-        try:
-            await _shared_client.aclose()
-        except Exception:
-            logger.debug("Could not close the stale shared HTTP client", exc_info=True)
+    # Swap in the new client before the first await. Closing the stale one
+    # first would yield to the loop with the stale client still published,
+    # and a second coroutine arriving then would build its own client too,
+    # leaking one of the two. With no await between check and store, the
+    # rebind is atomic within the loop and needs no lock.
+    stale = _shared_client
+    client = httpx.AsyncClient()
+    _shared_client, _shared_client_loop = client, loop
+    if stale is not None:
+        await _close_quietly(stale)
+    return client
 
-    _shared_client = httpx.AsyncClient()
-    _shared_client_loop = loop
-    return _shared_client
+
+async def aclose_shared_client() -> None:
+    """Close the shared client, if any, and forget it.
+
+    Meant for server shutdown (the FastMCP lifespan calls it), so pooled
+    connections are closed rather than left to the garbage collector. A later
+    :func:`get_shared_client` call simply creates a new client.
+    """
+    global _shared_client, _shared_client_loop
+    client = _shared_client
+    _shared_client, _shared_client_loop = None, None
+    if client is not None:
+        await _close_quietly(client)
+
+
+async def _close_quietly(client: httpx.AsyncClient) -> None:
+    """Close a client, logging instead of raising on failure.
+
+    Parameters
+    ----------
+    client : httpx.AsyncClient
+        The client to close.
+    """
+    # A client retired from another loop owns connections and internal locks
+    # of that loop, which may already be closed (pytest-asyncio closes each
+    # test's loop). Closing across loops can itself raise; that must never
+    # stop a fresh client from being handed back, or a shutdown from ending.
+    try:
+        await client.aclose()
+    except Exception:
+        logger.debug("Could not close the shared HTTP client", exc_info=True)
