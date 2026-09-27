@@ -119,6 +119,10 @@ server.py  →  resolve.py, sources/*  →  db/schema.py, db/search.py
             formatting.py (leaf, server.py only)
 ```
 
+- `geo.py` is a leaf module like `models.py`: plain WGS84 math (currently just
+  `haversine_m`) with no upstream or database dependency, shared by any source
+  that needs a distance (`saeiv.py`'s vehicle matching, `bm_opendata.py`'s
+  "near a position" filtering).
 - `db/__init__.py` deliberately re-exports nothing, so importing the package
   never pulls in `httpx` or opens a connection. Import submodules explicitly.
 - `sources/gtfs_static.py` only reads schema tables and returns `models.py`
@@ -328,6 +332,20 @@ the service date ("01:00" is `25:00:00`), consistent with the rollover rule.
   into `[]`, and caching that would silently disable line labels and
   enrichment for the full TTL after one timeout, so an empty layer is
   returned without being stored and the next call retries.
+- **`bm_opendata.py` (bike stations, park-and-ride) shares its XtraData
+  plumbing with `saeiv.py` via `sources/_xtradata.py`** (`fetch_layer`,
+  `is_enabled`), gated on the same `BM_API_TOKEN`. Its two layers,
+  `CI_VCUB_P` (VCub bikes) and `ST_PARK_P` (parkings/P+R), were verified live
+  against Bordeaux Métropole's public opendatasoft mirror
+  (`opendata.bordeaux-metropole.fr`, no key needed) rather than against the
+  key-gated XtraData endpoint itself, since this project has no token to test
+  with; field names (`nbclassiq`, `nbelec`, `nbplaces`, `np_total`, `libres`,
+  `ta_type`, ...) come from that live check, not from documentation alone.
+  `ST_PARK_P` mixes ordinary paid car parks with parc-relais in one layer;
+  `park_and_ride()` filters to P+R via `ta_type`/`np_pr` since there is no
+  dedicated boolean. A 60 s `TTLCache` entry, separate from SAEIV's, bounds
+  the request rate; like `saeiv.py`, every failure degrades to `[]`, logged
+  as a warning, never raised.
 - **The shared HTTP client is one per event loop, and the timeout is per
   request.** `cache.get_shared_client()` hands every source module one
   `httpx.AsyncClient`, keyed on the running loop (so pytest-asyncio's

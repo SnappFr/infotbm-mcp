@@ -292,6 +292,59 @@ class ServiceAlert(BaseModel):
     url: str | None = None
 
 
+class BikeStation(BaseModel):
+    """A V³ (VCub) self-service bike station.
+
+    Sourced from Bordeaux Métropole's open data (``CI_VCUB_P`` XtraData
+    layer), gated on ``BM_API_TOKEN`` like the SAEIV enrichment.
+    """
+
+    id: str = Field(description="XtraData station identifier (gid)")
+    name: str
+    lat: float
+    lon: float
+    bikes_available: int = Field(description="Total bikes ready to rent, classic and electric")
+    classic_bikes_available: int | None = Field(
+        default=None, description="Classic bikes ready to rent, when the station reports the split"
+    )
+    electric_bikes_available: int | None = Field(
+        default=None, description="Electric bikes ready to rent, when the station reports the split"
+    )
+    docks_available: int = Field(description="Free docks available to return a bike")
+    status: str | None = Field(
+        default=None, description="XtraData 'etat', for example 'CONNECTEE' when reporting live"
+    )
+    distance_m: float | None = Field(
+        default=None, description="Distance from the searched point, when searching by position"
+    )
+
+
+class ParkingLot(BaseModel):
+    """A car park tracked by Bordeaux Métropole, park-and-ride or not.
+
+    Sourced from the ``ST_PARK_P`` XtraData layer, which mixes ordinary paid
+    car parks with the network's parc-relais (P+R); :attr:`is_park_and_ride`
+    tells the two apart.
+    """
+
+    id: str = Field(description="XtraData parking identifier (gid)")
+    name: str
+    lat: float
+    lon: float
+    capacity: int | None = Field(default=None, description="Total number of spaces")
+    free_spaces: int | None = Field(default=None, description="Spaces currently free")
+    is_park_and_ride: bool = Field(
+        default=False,
+        description="True for a parc-relais (P+R), as opposed to an ordinary paid car park",
+    )
+    status: str | None = Field(
+        default=None, description="XtraData 'etat', for example 'LIBRE' or 'COMPLET'"
+    )
+    distance_m: float | None = Field(
+        default=None, description="Distance from the searched point, when searching by position"
+    )
+
+
 class FeedHealth(BaseModel):
     """Freshness of a single upstream feed."""
 

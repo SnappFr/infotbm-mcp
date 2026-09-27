@@ -13,10 +13,12 @@ from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 from .models import (
+    BikeStation,
     Departure,
     FeedStatus,
     Itinerary,
     Line,
+    ParkingLot,
     ScheduledDeparture,
     ServiceAlert,
     Stop,
@@ -564,6 +566,85 @@ def format_alerts(alerts: list[ServiceAlert]) -> str:
             block.append(f"  {alert.url}")
         blocks.append("\n".join(block))
     return "\n".join(blocks)
+
+
+def format_bike_stations(stations: list[BikeStation], near: str | None = None) -> str:
+    """Render V³ (VCub) bike station availability.
+
+    Parameters
+    ----------
+    stations : list of BikeStation
+        Stations to display, already filtered and sorted by the caller.
+    near : str, optional
+        Place name the search was centred on, echoed in the heading.
+
+    Returns
+    -------
+    str
+        One line per station: bikes available (split classic/electric when
+        known), free docks, and distance when the search was by position.
+    """
+    where = f" near {near!r}" if near else ""
+    if not stations:
+        return f"No bike station found{where}."
+
+    header = f"{len(stations)} bike station(s){where}"
+    rows = []
+    for station in stations:
+        bits = [f"  {station.name}: {station.bikes_available} bike(s)"]
+        has_split = (
+            station.classic_bikes_available is not None
+            or station.electric_bikes_available is not None
+        )
+        if has_split:
+            bits.append(
+                f"({station.classic_bikes_available or 0} classic, "
+                f"{station.electric_bikes_available or 0} electric)"
+            )
+        bits.append(f"- {station.docks_available} free dock(s)")
+        if station.status and station.status != "CONNECTEE":
+            bits.append(f"[{station.status.lower()}]")
+        if station.distance_m is not None:
+            bits.append(f"- {round(station.distance_m)} m away")
+        rows.append(" ".join(bits))
+    return f"{header}\n\n" + "\n".join(rows)
+
+
+def format_park_and_ride(parkings: list[ParkingLot], near: str | None = None) -> str:
+    """Render car park occupancy, parc-relais (P+R) or ordinary paid parking.
+
+    Parameters
+    ----------
+    parkings : list of ParkingLot
+        Parkings to display, already filtered and sorted by the caller.
+    near : str, optional
+        Place name the search was centred on, echoed in the heading.
+
+    Returns
+    -------
+    str
+        One line per parking: free spaces out of capacity, status, and
+        distance when the search was by position.
+    """
+    where = f" near {near!r}" if near else ""
+    if not parkings:
+        return f"No parking found{where}."
+
+    header = f"{len(parkings)} parking(s){where}"
+    rows = []
+    for parking in parkings:
+        kind = "P+R" if parking.is_park_and_ride else "parking"
+        bits = [f"  {parking.name} ({kind})"]
+        if parking.free_spaces is not None and parking.capacity is not None:
+            bits.append(f"- {parking.free_spaces}/{parking.capacity} free")
+        elif parking.free_spaces is not None:
+            bits.append(f"- {parking.free_spaces} free")
+        if parking.status:
+            bits.append(f"[{parking.status.lower()}]")
+        if parking.distance_m is not None:
+            bits.append(f"- {round(parking.distance_m)} m away")
+        rows.append(" ".join(bits))
+    return f"{header}\n\n" + "\n".join(rows)
 
 
 def format_feed_status(status: FeedStatus) -> str:
