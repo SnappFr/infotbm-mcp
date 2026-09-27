@@ -439,6 +439,7 @@ def format_itineraries(
     destination_name: str,
     service_date: str,
     after: str,
+    next_day: str | None = None,
 ) -> str:
     """Render planned journeys between two stops.
 
@@ -452,6 +453,10 @@ def format_itineraries(
         Service date, ISO formatted.
     after : str
         Earliest departure searched, as a GTFS time.
+    next_day : str, optional
+        ISO date of the following service day when `itineraries` come from
+        it because nothing was left on `service_date` after `after`. Their
+        times are then relative to that day.
 
     Returns
     -------
@@ -470,7 +475,13 @@ def format_itineraries(
             "Service may have ended for the day; try a later date or another stop."
         )
 
-    blocks = [header, "Scheduled times only, from the printed timetable."]
+    blocks = [header]
+    if next_day:
+        blocks.append(
+            f"No service left on {service_date} after that; "
+            f"first journeys of the {next_day} service day instead."
+        )
+    blocks.append("Scheduled times only, from the printed timetable.")
     for number, trip in enumerate(itineraries, start=1):
         changes = trip.transfers
         shape = "direct" if changes == 0 else f"{changes} change" + ("s" if changes > 1 else "")

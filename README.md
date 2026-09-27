@@ -64,7 +64,7 @@ tokens du JSON, et ça se relit tel quel).
 | `list_lines` | `mode` | Toutes les lignes, groupées par mode (`tram`, `bus`, `boat`) |
 | `line_stops` | `line`, `direction` | Les arrêts desservis par une ligne, dans l'ordre, sens par sens |
 | `timetable` | `stop`, `service_date`, `line`, `direction`, `limit` | Horaire théorique à un arrêt pour une date donnée (par défaut le jour de service en cours, qui reste hier avant 4h du matin), avec premier et dernier départ |
-| `plan_trip` | `origin`, `destination`, `departure_time`, `service_date`, `limit` | Trajets concrets entre deux arrêts, directs ou avec une correspondance, classés par heure d'arrivée : ligne, sens, arrêts de montée et de descente, attente à la correspondance, durée totale |
+| `plan_trip` | `origin`, `destination`, `departure_time`, `service_date`, `limit` | Trajets concrets entre deux arrêts, directs ou avec une correspondance, classés par heure d'arrivée : ligne, sens, arrêts de montée et de descente, attente à la correspondance, durée totale ; quand plus rien ne roule ce jour-là, propose les premiers trajets du jour de service suivant, en le signalant |
 | `vehicle_positions` | `line`, `near_stop` | Position actuelle des véhicules, filtrable par ligne ou par proximité |
 | `service_alerts` | `line`, `stop` | Les perturbations en cours sur le réseau ; `stop` restreint aux lignes qui desservent cet arrêt (et à toute alerte qui nomme l'arrêt directement) |
 | `bike_stations` | `near`, `latitude`, `longitude`, `radius_m`, `limit` | Stations V³ (VCub) : vélos disponibles (classiques/électriques) et bornes libres ; nécessite `BM_API_TOKEN` |

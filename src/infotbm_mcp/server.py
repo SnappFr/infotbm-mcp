@@ -1084,8 +1084,10 @@ async def plan_trip(
     Answers "how do I get from Quinconces to Mériadeck" with actual vehicles
     and times from the printed timetable: which line to board, towards which
     terminus, where to change and how long the wait is. Journeys needing two
-    changes or more are not searched. Times are scheduled ones; check
-    next_departures at the origin for live delays before leaving.
+    changes or more are not searched. When nothing runs any more that
+    service day, the first journeys of the next one are given instead, and
+    said so. Times are scheduled ones; check next_departures at the origin
+    for live delays before leaving.
     """
     origin_group = await _resolve_group(origin)
     if origin_group is None:
@@ -1124,8 +1126,31 @@ async def plan_trip(
         after_text,
         limit,
     )
+    next_day: date | None = None
+    if not itineraries:
+        # Past the last run, "nothing" is a poor answer to someone standing at
+        # the stop: what they need next is the first journey of the following
+        # service day. One retry from its first departure, never a chain, so
+        # two unconnected stops still cost two searches and not a week's.
+        following = day + timedelta(days=1)
+        itineraries = await asyncio.to_thread(
+            planner.plan_trips,
+            engine,
+            origin_group.ids,
+            destination_group.ids,
+            following,
+            gtfs_text(0),
+            limit,
+        )
+        if itineraries:
+            next_day = following
     return format_itineraries(
-        itineraries, origin_group.name, destination_group.name, day.isoformat(), after_text
+        itineraries,
+        origin_group.name,
+        destination_group.name,
+        day.isoformat(),
+        after_text,
+        next_day=next_day.isoformat() if next_day else None,
     )
 
 

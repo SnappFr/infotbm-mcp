@@ -296,6 +296,11 @@ never as `time` objects, for the same past-24:00 reason as below.
 `_gtfs_instant()` (so 00:30 becomes 24:30 on yesterday's service date), and
 reads a caller's time before `_SERVICE_DAY_ROLLOVER_HOUR` as the night after
 the service date ("01:00" is `25:00:00`), consistent with the rollover rule.
+When that search comes back empty, it retries exactly once on the following
+service day from `00:00:00` (anchored on its first departure, as above) and
+`format_itineraries(next_day=...)` says so in the output; one retry and never
+a chain, so two unconnected stops cost two searches, not a scan of the whole
+calendar.
 
 ## Traps
 

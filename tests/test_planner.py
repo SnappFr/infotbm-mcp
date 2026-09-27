@@ -302,6 +302,29 @@ class TestPlanTripTool:
         )
         assert "1. 01:22 (next day)" in out
 
+    async def test_rolls_over_to_the_next_service_day(self) -> None:
+        """Past the 15th's last night run, the 16th's first tram is offered."""
+        out = await self._call(
+            origin=PLAT_A_ID,
+            destination=PESSAC_ID,
+            service_date=WEEKDAY_DATE.isoformat(),
+            departure_time="02:00",
+        )
+        assert "2026-09-15, leaving from 02:00 (next day)" in out
+        assert "No service left on 2026-09-15 after that" in out
+        assert "first journeys of the 2026-09-16 service day" in out
+        assert "1. 06:00 -> " in out
+
+    async def test_no_rollover_note_when_the_day_has_service(self) -> None:
+        """A search that finds something on its own day says nothing more."""
+        out = await self._call(
+            origin=PLAT_A_ID,
+            destination=PESSAC_ID,
+            service_date=WEEKDAY_DATE.isoformat(),
+            departure_time="05:30",
+        )
+        assert "No service left" not in out
+
     async def test_rejects_a_malformed_time(self) -> None:
         """A time that is not HH:MM is reported, not raised."""
         out = await self._call(origin=PLAT_A_ID, destination=PESSAC_ID, departure_time="soon")
