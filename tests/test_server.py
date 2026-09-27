@@ -8,7 +8,7 @@ or downloading anything.
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -16,7 +16,7 @@ from fastmcp import Client
 
 from infotbm_mcp import server
 from infotbm_mcp.config import Settings
-from infotbm_mcp.models import Departure, TransportMode, VehiclePosition
+from infotbm_mcp.models import Departure, ScheduledDeparture, TransportMode, VehiclePosition
 
 from .conftest import STATION_ID, WEEKDAY_DATE, frozen_datetime
 
@@ -374,7 +374,60 @@ class TestGtfsInstant:
         """On the day clocks skip 02:00-03:00, 08:00:00 still means 08:00 local."""
         moment = server._gtfs_instant(date(2026, 3, 29), "08:00:00")
         assert moment == datetime(2026, 3, 29, 8, 0, tzinfo=PARIS)
-        assert moment.utcoffset().total_seconds() == 7200
+        assert moment.astimezone(PARIS).utcoffset().total_seconds() == 7200
+
+
+def _scheduled(trip_id: str, departure_time: str, service_date: date):
+    """Build one timetable row for the DST tests, which need times the fixture lacks."""
+    return ScheduledDeparture(
+        line_name="B",
+        line_id="60",
+        destination="Pessac Centre",
+        departure_time=departure_time,
+        service_date=service_date.isoformat(),
+        trip_id=trip_id,
+    )
+
+
+def _stub_timetable(monkeypatch, rows: dict[date, list]) -> None:
+    """Serve ``rows`` per service date in place of the GTFS query."""
+    monkeypatch.setattr(
+        server,
+        "_timetable_for_group",
+        lambda engine, group, day, line, direction=None: list(rows.get(day, [])),
+    )
+
+
+class TestUpcomingAcrossDstChanges:
+    """The fallback board must reason in elapsed time on the two DST days."""
+
+    def test_autumn_run_that_left_before_the_repeated_hour_is_not_listed(
+        self, monkeypatch
+    ) -> None:
+        """At 02:30 CET, a 26:50:00 run of the 24th left at 02:50 CEST, 40 min ago."""
+        eve = date(2026, 10, 24)
+        _stub_timetable(monkeypatch, {eve: [_scheduled("NIGHT", "26:50:00", eve)]})
+        now = datetime(2026, 10, 25, 1, 30, tzinfo=UTC).astimezone(PARIS)
+        assert now.fold == 1
+
+        board = server._upcoming_from_schedule(None, None, now, None, None, 10, {})
+
+        assert board == []
+
+    def test_spring_delay_lands_on_a_wall_clock_time_that_exists(
+        self, monkeypatch
+    ) -> None:
+        """01:55 CET plus ten minutes is 03:05 CEST, never the skipped 02:05."""
+        eve = date(2026, 3, 28)
+        _stub_timetable(monkeypatch, {eve: [_scheduled("NIGHT", "25:55:00", eve)]})
+        now = datetime(2026, 3, 29, 1, 50, tzinfo=PARIS)
+
+        board = server._upcoming_from_schedule(
+            None, None, now, None, None, 10, {"NIGHT": 600}
+        )
+
+        assert len(board) == 1
+        assert board[0].expected.astimezone(PARIS).strftime("%H:%M") == "03:05"
 
 
 class TestVehiclePositionsWiring:

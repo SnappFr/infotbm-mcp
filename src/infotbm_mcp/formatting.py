@@ -92,7 +92,9 @@ def _relative(moment: datetime | None, now: datetime) -> str:
     """
     if moment is None:
         return "-"
-    seconds = (moment - now).total_seconds()
+    # Subtract in UTC: two Europe/Paris datetimes share a tzinfo, so Python
+    # would subtract wall clocks and be an hour off across the autumn change.
+    seconds = (moment.astimezone(UTC) - now.astimezone(UTC)).total_seconds()
     if seconds < -60:
         return "gone"
     if seconds < 60:

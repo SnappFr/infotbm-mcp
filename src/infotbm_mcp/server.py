@@ -259,7 +259,9 @@ def _departure_key(departure: Departure) -> tuple:
     """
     moment = departure.expected or departure.scheduled
     return (
-        moment or datetime.max.replace(tzinfo=PARIS),
+        # UTC, not PARIS: the sentinel is only ever compared, and a UTC max
+        # never needs an offset shift that could overflow.
+        moment or datetime.max.replace(tzinfo=UTC),
         departure.line_name,
         departure.destination or "",
     )
@@ -348,7 +350,7 @@ def _current_service_day(now: datetime) -> date:
 
 
 def _gtfs_instant(service_day: date, gtfs_time: str) -> datetime:
-    """Turn a GTFS time on a service date into an aware Europe/Paris instant.
+    """Turn a GTFS time on a service date into an aware UTC instant.
 
     GTFS measures stop times from "noon minus 12 h" of the service date, not
     from midnight: the two only differ on the two DST days, where counting
@@ -366,13 +368,17 @@ def _gtfs_instant(service_day: date, gtfs_time: str) -> datetime:
     Returns
     -------
     datetime
-        The departure instant, expressed in Europe/Paris.
+        The departure instant, expressed in UTC. Two Europe/Paris datetimes
+        share one tzinfo, so Python compares and adds them by wall clock and
+        ignores ``fold``: around the autumn change 02:50 CEST would sort
+        after 02:30 CET. Callers compare and add in UTC, and formatting
+        converts to local time only for display.
     """
     hours, minutes, seconds = (int(part) for part in gtfs_time.split(":"))
     noon = datetime.combine(service_day, time(12), tzinfo=PARIS)
     origin = noon.astimezone(UTC) - timedelta(hours=12)
     elapsed = timedelta(hours=hours, minutes=minutes, seconds=seconds)
-    return (origin + elapsed).astimezone(PARIS)
+    return origin + elapsed
 
 
 def _upcoming_from_schedule(
@@ -420,7 +426,8 @@ def _upcoming_from_schedule(
     ]
     candidates.sort(key=lambda pair: (pair[0], pair[1].line_name))
 
-    cutoff = now - _FALLBACK_GRACE
+    # In UTC like every candidate: see _gtfs_instant for why local time lies.
+    cutoff = now.astimezone(UTC) - _FALLBACK_GRACE
     claimed: set[str] = set()
     board: list[Departure] = []
     for scheduled, entry in candidates:
