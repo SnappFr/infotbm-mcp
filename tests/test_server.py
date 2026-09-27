@@ -461,3 +461,66 @@ class TestPrompts:
         async with Client(server.mcp) as client:
             result = await client.get_prompt("plan_route", {"origin": "A", "destination": "B"})
         assert "line_stops" in result.messages[0].content.text
+
+
+class TestCliTransport:
+    """--transport/--host/--port, and their env fallback, without a real server.
+
+    ``parse_args`` is a pure function (argv in, Namespace out), so these never
+    need to start anything; ``mcp.run`` itself is monkeypatched to a recorder
+    for the ``main()`` wiring tests.
+    """
+
+    def test_defaults_to_stdio_with_no_flags_and_no_env(self) -> None:
+        """With nothing set, the server still starts the way it always has."""
+        settings = Settings(database_url="sqlite+pysqlite:///:memory:")
+        args = server.parse_args([], settings)
+        assert (args.transport, args.host, args.port) == ("stdio", "127.0.0.1", 8000)
+
+    def test_env_supplies_the_defaults_when_no_flag_is_given(self) -> None:
+        """Settings built from INFOTBM_* env vars flow through untouched."""
+        settings = Settings(
+            database_url="sqlite+pysqlite:///:memory:",
+            transport="http",
+            host="0.0.0.0",
+            port=9090,
+        )
+        args = server.parse_args([], settings)
+        assert (args.transport, args.host, args.port) == ("http", "0.0.0.0", 9090)
+
+    def test_cli_flags_override_the_env_backed_defaults(self) -> None:
+        """A flag on the command line always wins over its env-derived default."""
+        settings = Settings(
+            database_url="sqlite+pysqlite:///:memory:",
+            transport="http",
+            host="0.0.0.0",
+            port=9090,
+        )
+        args = server.parse_args(
+            ["--transport", "stdio", "--host", "10.0.0.1", "--port", "1234"], settings
+        )
+        assert (args.transport, args.host, args.port) == ("stdio", "10.0.0.1", 1234)
+
+    def test_unknown_transport_is_rejected(self) -> None:
+        """Argparse's own 'choices' guards against a typo like '--transport htpp'."""
+        settings = Settings(database_url="sqlite+pysqlite:///:memory:")
+        with pytest.raises(SystemExit):
+            server.parse_args(["--transport", "carrier-pigeon"], settings)
+
+    def test_main_runs_stdio_by_default(self, monkeypatch) -> None:
+        """main() with no flags must call mcp.run() exactly as it always did."""
+        settings = Settings(database_url="sqlite+pysqlite:///:memory:")
+        calls: list[tuple[tuple, dict]] = []
+        monkeypatch.setattr(server, "_settings", settings)
+        monkeypatch.setattr(server.mcp, "run", lambda *a, **kw: calls.append((a, kw)))
+        server.main([])
+        assert calls == [((), {})]
+
+    def test_main_runs_http_with_the_given_host_and_port(self, monkeypatch) -> None:
+        """main() with --transport http must pass transport/host/port to mcp.run."""
+        settings = Settings(database_url="sqlite+pysqlite:///:memory:")
+        calls: list[tuple[tuple, dict]] = []
+        monkeypatch.setattr(server, "_settings", settings)
+        monkeypatch.setattr(server.mcp, "run", lambda *a, **kw: calls.append((a, kw)))
+        server.main(["--transport", "http", "--host", "0.0.0.0", "--port", "9000"])
+        assert calls == [((), {"transport": "http", "host": "0.0.0.0", "port": 9000})]

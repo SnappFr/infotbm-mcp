@@ -17,7 +17,9 @@ Two design choices are worth knowing before reading further:
 
 from __future__ import annotations
 
+import argparse
 import asyncio
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from time import monotonic
 from typing import Annotated
@@ -787,13 +789,75 @@ def _redact(url: str) -> str:
     return f"{scheme}://{creds}@{host}"
 
 
-def main() -> None:
-    """Run the MCP server over stdio.
+def parse_args(argv: Sequence[str] | None, settings: Settings) -> argparse.Namespace:
+    """Parse the server's CLI arguments, defaulting to `settings`.
 
-    This is the console entry point declared in ``pyproject.toml``.
+    `settings` (built from the environment by :func:`load_settings`) supplies
+    every default, so ``INFOTBM_TRANSPORT``/``INFOTBM_HOST``/``INFOTBM_PORT``
+    already take effect with no flag at all; a flag on the command line
+    overrides its matching environment variable, never the reverse.
+
+    Parameters
+    ----------
+    argv : Sequence[str] or None
+        Arguments to parse, excluding the program name. ``None`` reads
+        ``sys.argv[1:]``, which is what the console entry point wants; tests
+        pass an explicit list instead.
+    settings : Settings
+        Source of every default (``transport``, ``host``, ``port``).
+
+    Returns
+    -------
+    argparse.Namespace
+        Parsed ``transport``, ``host`` and ``port``.
     """
-    logger.info("starting infotbm MCP server")
-    mcp.run()
+    parser = argparse.ArgumentParser(
+        prog="infotbm-mcp",
+        description="MCP server for Bordeaux Métropole public transport (TBM).",
+    )
+    parser.add_argument(
+        "--transport",
+        choices=("stdio", "http"),
+        default=settings.transport,
+        help="Transport to serve on (default: %(default)s, or INFOTBM_TRANSPORT)",
+    )
+    parser.add_argument(
+        "--host",
+        default=settings.host,
+        help="Interface to bind for the http transport (default: %(default)s, or INFOTBM_HOST)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=settings.port,
+        help="Port to listen on for the http transport (default: %(default)s, or INFOTBM_PORT)",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """Run the MCP server, over stdio by default or over HTTP when asked.
+
+    This is the console entry point declared in ``pyproject.toml``. HTTP is
+    what lets several server instances share one Postgres/MySQL cache (see
+    the build lock in ``feed_meta``); stdio remains the default because it
+    needs no network exposure at all for the common single-client case.
+
+    Parameters
+    ----------
+    argv : Sequence[str] or None
+        Arguments to parse, excluding the program name. ``None`` reads
+        ``sys.argv[1:]``.
+    """
+    args = parse_args(argv, get_settings())
+    logger.info("starting infotbm MCP server (transport=%s)", args.transport)
+    if args.transport == "http":
+        # stdout must stay untouched even here: logs already go to stderr via
+        # setup_logging(), and the http transport itself speaks only over the
+        # network, never over stdio.
+        mcp.run(transport="http", host=args.host, port=args.port)
+    else:
+        mcp.run()
 
 
 if __name__ == "__main__":

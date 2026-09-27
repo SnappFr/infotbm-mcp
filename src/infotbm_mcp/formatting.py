@@ -221,7 +221,10 @@ def format_stops(stops: list[Stop], query: str | None = None) -> str:
     Returns
     -------
     str
-        One line per stop, carrying the identifier the other tools need.
+        One line per stop, carrying the identifier the other tools need. When
+        a stop's serving lines are known (:attr:`Stop.lines`, only filled in
+        by ``find_stop``), they are appended so that eleven stops sharing one
+        name can be told apart without a follow-up call.
     """
     if not stops:
         return f"No stop found for {query!r}." if query else "No stop found."
@@ -238,6 +241,8 @@ def format_stops(stops: list[Stop], query: str | None = None) -> str:
             line += " [station]"
         if stop.distance_m is not None:
             line += f" - {round(stop.distance_m)} m away"
+        if stop.lines:
+            line += f" - lines {', '.join(stop.lines)}"
         rows.append(line)
     return f"{header}\n\n" + "\n".join(rows)
 
