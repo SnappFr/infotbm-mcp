@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import re
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, time, timedelta
@@ -38,16 +39,24 @@ from .formatting import (
     format_alerts,
     format_departures,
     format_feed_status,
+    format_itineraries,
     format_line_stops,
     format_lines,
     format_stops,
     format_timetable,
     format_vehicles,
 )
-from .models import Departure, FeedHealth, FeedStatus, TransportMode, VehiclePosition
+from .models import (
+    Departure,
+    FeedHealth,
+    FeedStatus,
+    TransportMode,
+    VehiclePosition,
+    gtfs_text,
+)
 from .prompts import register_prompts
 from .resolve import StopGroup, mode_lookup, stop_group
-from .sources import gtfs_rt, gtfs_static, saeiv, siri
+from .sources import gtfs_rt, gtfs_static, planner, saeiv, siri
 
 logger = setup_logging()
 
@@ -96,13 +105,14 @@ def _annotations(title: str) -> ToolAnnotations:
 
     Every tool here only reads: none writes to the GTFS cache, SIRI, GTFS-RT
     or SAEIV, so ``readOnlyHint``/``destructiveHint``/``idempotentHint`` are
-    the same for all eight and only ``title`` varies. ``openWorldHint`` is
+    the same for all nine and only ``title`` varies. ``openWorldHint`` is
     fixed ``True`` too: the four real-time tools (next_departures,
     vehicle_positions, service_alerts, feed_status) call live upstream feeds
-    directly, and the four GTFS-backed ones (find_stop, list_lines,
-    line_stops, timetable) go through :func:`get_engine`, which can itself
-    trigger a fresh HTTP download of the static feed from Mecatran. All eight
-    can therefore reach outside this process, so none is a closed-world tool.
+    directly, and the five GTFS-backed ones (find_stop, list_lines,
+    line_stops, timetable, plan_trip) go through :func:`get_engine`, which
+    can itself trigger a fresh HTTP download of the static feed from
+    Mecatran. All nine can therefore reach outside this process, so none is
+    a closed-world tool.
 
     Parameters
     ----------
@@ -494,6 +504,59 @@ def _gtfs_instant(service_day: date, gtfs_time: str) -> datetime:
     return origin + elapsed
 
 
+# "8:30", "08:30", "08:30:00", or the French "8h30". Hours up to 47 so that a
+# caller already speaking GTFS ("24:30" for half past midnight) is understood.
+_CLOCK_RE = re.compile(r"^\s*(\d{1,2})\s*[:hH]\s*(\d{2})(?::(\d{2}))?\s*$")
+
+
+def _parse_clock(text: str) -> int | None:
+    """Read a requested departure time as seconds into the service day.
+
+    Parameters
+    ----------
+    text : str
+        A clock time such as ``"08:30"``, ``"8h30"`` or ``"24:30:00"``.
+
+    Returns
+    -------
+    int or None
+        Seconds since the service day's origin, or None when unreadable. A
+        time before ``_SERVICE_DAY_ROLLOVER_HOUR`` is moved past 24:00:
+        "01:00" on a service day is the night after it, since the service
+        day itself only starts at the rollover.
+    """
+    match = _CLOCK_RE.match(text)
+    if match is None:
+        return None
+    hours, minutes, seconds = int(match[1]), int(match[2]), int(match[3] or 0)
+    if hours > 47 or minutes > 59 or seconds > 59:
+        return None
+    if hours < _SERVICE_DAY_ROLLOVER_HOUR:
+        hours += 24
+    return hours * 3600 + minutes * 60 + seconds
+
+
+def _seconds_into_service_day(service_day: date, now: datetime) -> int:
+    """Measure how far into a service day an instant lies, as GTFS counts it.
+
+    Parameters
+    ----------
+    service_day : datetime.date
+        The service date.
+    now : datetime
+        Aware instant, any timezone.
+
+    Returns
+    -------
+    int
+        Seconds since the service day's origin (see :func:`_gtfs_instant`),
+        so 00:30 the next morning comes out as 24:30, the way the feed writes
+        night runs. Negative when `now` precedes the service day.
+    """
+    origin = _gtfs_instant(service_day, "00:00:00")
+    return int((now.astimezone(UTC) - origin).total_seconds())
+
+
 def _upcoming_from_schedule(
     engine, group: StopGroup, now: datetime, line, direction, limit: int,
     delays: dict[str, int],
@@ -777,6 +840,82 @@ async def timetable(
     last = full_day[-1] if full_day else None
     return format_timetable(
         full_day[:limit], group.name, day.isoformat(), first=first, last=last
+    )
+
+
+@mcp.tool(annotations=_annotations("Trip planner"))
+async def plan_trip(
+    origin: Annotated[str, Field(description="Stop you leave from: name or GTFS stop id")],
+    destination: Annotated[
+        str, Field(description="Stop you are going to: name or GTFS stop id")
+    ],
+    departure_time: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Leave at or after this time, HH:MM; defaults to now. A time "
+                "before 04:00 means the night after the service date"
+            )
+        ),
+    ] = None,
+    service_date: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Date as YYYY-MM-DD; defaults to the current service day: "
+                "before 04:00 that is yesterday's date"
+            )
+        ),
+    ] = None,
+    limit: Annotated[int, Field(description="Maximum journeys listed", ge=1, le=10)] = 3,
+) -> str:
+    """Find concrete journeys between two stops, direct or with one change.
+
+    Answers "how do I get from Quinconces to Mériadeck" with actual vehicles
+    and times from the printed timetable: which line to board, towards which
+    terminus, where to change and how long the wait is. Journeys needing two
+    changes or more are not searched. Times are scheduled ones; check
+    next_departures at the origin for live delays before leaving.
+    """
+    origin_group = await _resolve_group(origin)
+    if origin_group is None:
+        return f"No stop matches {origin!r}. Try find_stop to look it up."
+    destination_group = await _resolve_group(destination)
+    if destination_group is None:
+        return f"No stop matches {destination!r}. Try find_stop to look it up."
+    if set(origin_group.ids) & set(destination_group.ids):
+        return f"{origin!r} and {destination!r} resolve to the same stop."
+
+    now = datetime.now(PARIS)
+    try:
+        day = date.fromisoformat(service_date) if service_date else _current_service_day(now)
+    except ValueError:
+        return f"Invalid date {service_date!r}. Use the YYYY-MM-DD format."
+
+    if departure_time:
+        after = _parse_clock(departure_time)
+        if after is None:
+            return f"Invalid time {departure_time!r}. Use the HH:MM format."
+    elif day == _current_service_day(now):
+        after = _seconds_into_service_day(day, now)
+    else:
+        # Any other date without a time is searched from its first departure:
+        # "now" would fall before or after that whole day.
+        after = 0
+    after_text = gtfs_text(after)
+
+    engine = await get_engine()
+    itineraries = await asyncio.to_thread(
+        planner.plan_trips,
+        engine,
+        origin_group.ids,
+        destination_group.ids,
+        day,
+        after_text,
+        limit,
+    )
+    return format_itineraries(
+        itineraries, origin_group.name, destination_group.name, day.isoformat(), after_text
     )
 
 
