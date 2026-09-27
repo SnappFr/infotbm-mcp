@@ -23,6 +23,7 @@ for what "convincing" means and where it breaks down.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import re
@@ -33,10 +34,11 @@ from typing import Any
 
 import httpx
 
+from infotbm_mcp.cache import TTLCache, get_shared_client
 from infotbm_mcp.config import SAEIV_BASE, Settings
 from infotbm_mcp.models import VehiclePosition
 
-logger = logging.getLogger("infotbm_mcp")
+logger = logging.getLogger("infotbm_mcp.sources.saeiv")
 
 # XtraData layer names, as published by Bordeaux Métropole's WFS-derived API.
 _VEHICLES_LAYER = "SV_VEHIC_P"
@@ -50,6 +52,13 @@ _DEVIATIONS_LAYER = "SV_DEVIA_L"
 # reporting the very same vehicle a few seconds apart still match, while a
 # second vehicle further down the same line does not.
 _MAX_MATCH_DISTANCE_M = 500.0
+
+# Line labels ("Lianes 11", "Tram A") change on the timescale of a schedule
+# change, not minute to minute like vehicle positions, so SV_LIGNE_A is
+# cached far longer than anything else in this module.
+_LINES_TTL_SECONDS = 3600.0
+
+_cache = TTLCache()
 
 
 def is_enabled(settings: Settings) -> bool:
@@ -90,6 +99,34 @@ def _normalize_line_name(name: str) -> str:
     return " ".join(ascii_only.lower().split())
 
 
+@functools.lru_cache(maxsize=256)
+def _short_name_pattern(normalized_short_name: str) -> re.Pattern[str] | None:
+    """Return the cached compiled pattern matching a normalised short name.
+
+    :func:`_libelle_matches_short_name` used to compile this pattern afresh
+    for every (GTFS-RT vehicle, SAEIV vehicle) pair it was asked to compare,
+    which is ~100x100 regex compiles per :func:`enrich_vehicles` call even
+    though there are only a handful of distinct short names in play. Caching
+    by the already-normalised short name turns that into one compile per
+    distinct short name, ever.
+
+    Parameters
+    ----------
+    normalized_short_name : str
+        A short name already passed through :func:`_normalize_line_name`.
+
+    Returns
+    -------
+    re.Pattern or None
+        A pattern matching a label ending with this short name on a
+        whitespace boundary, or ``None`` when the short name is empty (there
+        is nothing a label could match).
+    """
+    if not normalized_short_name:
+        return None
+    return re.compile(rf"(?:^|\s){re.escape(normalized_short_name)}$")
+
+
 def _libelle_matches_short_name(libelle: str, short_name: str) -> bool:
     """Decide whether a SAEIV line label denotes the same line as a GTFS short name.
 
@@ -127,10 +164,9 @@ def _libelle_matches_short_name(libelle: str, short_name: str) -> bool:
         the label, once both are normalised.
     """
     norm_libelle = _normalize_line_name(libelle)
-    norm_short = _normalize_line_name(short_name)
-    if not norm_short:
+    pattern = _short_name_pattern(_normalize_line_name(short_name))
+    if pattern is None:
         return False
-    pattern = re.compile(rf"(?:^|\s){re.escape(norm_short)}$")
     return pattern.search(norm_libelle) is not None
 
 
@@ -246,6 +282,34 @@ async def _fetch_layer(
     return rows
 
 
+async def _lines_layer(settings: Settings, client: httpx.AsyncClient) -> list[dict[str, Any]]:
+    """Return the SV_LIGNE_A layer, cached for :data:`_LINES_TTL_SECONDS`.
+
+    Parameters
+    ----------
+    settings : Settings
+        Runtime configuration; also used to key the cache entry, so distinct
+        tokens never share a cached layer.
+    client : httpx.AsyncClient
+        Shared HTTP client to fetch with on a cache miss.
+
+    Returns
+    -------
+    list of dict
+        The lines layer, as :func:`_fetch_layer` returns it (empty on any
+        upstream failure, which is cached too: a token that is rejected now
+        is not worth retrying every call for the next hour, but it will
+        naturally retry once the TTL elapses).
+    """
+
+    async def fetch() -> list[dict[str, Any]]:
+        return await _fetch_layer(settings, client, _LINES_LAYER)
+
+    return await _cache.get_or_set(
+        f"saeiv:lines:{settings.saeiv_token}", _LINES_TTL_SECONDS, fetch
+    )
+
+
 async def fetch_vehicles(settings: Settings, line_name: str | None = None) -> list[dict[str, Any]]:
     """Fetch live SAEIV vehicle positions, normalised, optionally filtered to one line.
 
@@ -271,31 +335,31 @@ async def fetch_vehicles(settings: Settings, line_name: str | None = None) -> li
     if not is_enabled(settings):
         return []
 
-    async with httpx.AsyncClient() as client:
-        lines = await _fetch_layer(settings, client, _LINES_LAYER)
-        line_by_gid = {line["gid"]: line for line in lines if "gid" in line}
+    client = await get_shared_client()
+    lines = await _lines_layer(settings, client)
+    line_by_gid = {line["gid"]: line for line in lines if "gid" in line}
 
-        matching_gids: set[int] | None = None
-        if line_name is not None:
-            matching_gids = {
-                gid
-                for gid, line in line_by_gid.items()
-                if _libelle_matches_short_name(line.get("libelle", ""), line_name)
-            }
-            if not matching_gids:
-                # Honest failure: no SAEIV line label matches this short
-                # name, so there is nothing to return rather than a guess.
-                return []
+    matching_gids: set[int] | None = None
+    if line_name is not None:
+        matching_gids = {
+            gid
+            for gid, line in line_by_gid.items()
+            if _libelle_matches_short_name(line.get("libelle", ""), line_name)
+        }
+        if not matching_gids:
+            # Honest failure: no SAEIV line label matches this short
+            # name, so there is nothing to return rather than a guess.
+            return []
 
-        # Push the filter server-side when it resolves to a single line;
-        # with several candidate gids the XtraData filter syntax for "in a
-        # set" is not documented, so fetch everything and filter locally.
-        vehicle_filter = (
-            {"rs_sv_ligne_a": next(iter(matching_gids))}
-            if matching_gids is not None and len(matching_gids) == 1
-            else None
-        )
-        vehicles = await _fetch_layer(settings, client, _VEHICLES_LAYER, filter_=vehicle_filter)
+    # Push the filter server-side when it resolves to a single line;
+    # with several candidate gids the XtraData filter syntax for "in a
+    # set" is not documented, so fetch everything and filter locally.
+    vehicle_filter = (
+        {"rs_sv_ligne_a": next(iter(matching_gids))}
+        if matching_gids is not None and len(matching_gids) == 1
+        else None
+    )
+    vehicles = await _fetch_layer(settings, client, _VEHICLES_LAYER, filter_=vehicle_filter)
 
     for vehicle in vehicles:
         line = line_by_gid.get(vehicle.get("rs_sv_ligne_a"))
@@ -345,14 +409,35 @@ async def enrich_vehicles(
     if not saeiv_vehicles:
         return vehicles
 
-    # Only vehicles with a known line and a known position are usable
-    # matching candidates; group them by normalised line label purely as a
-    # cheap way to log a useful count, the actual test is per-vehicle below.
-    candidates_by_line: dict[str, int] = defaultdict(int)
+    # Group usable candidates (known gid, label and position) by their
+    # normalised line label once, up front: matching every GTFS-RT vehicle
+    # against every SAEIV vehicle individually re-normalised and re-tested
+    # ~100x100 label pairs per call. Grouping first means each SAEIV vehicle
+    # is normalised exactly once, and a GTFS-RT vehicle's candidate pool is
+    # then a handful of dict lookups (one per matching label) instead of a
+    # full scan.
+    candidates_by_line: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for sv in saeiv_vehicles:
+        gid = sv.get("gid")
         libelle = sv.get("line_libelle")
-        if libelle and sv.get("lat") is not None and sv.get("lon") is not None:
-            candidates_by_line[_normalize_line_name(libelle)] += 1
+        if gid is not None and libelle and sv.get("lat") is not None and sv.get("lon") is not None:
+            candidates_by_line[_normalize_line_name(libelle)].append(sv)
+
+    # Which distinct labels match a given short name is itself only worth
+    # computing once per short name, not once per vehicle: several GTFS-RT
+    # vehicles typically share the same line.
+    matching_labels_cache: dict[str, list[str]] = {}
+
+    def _matching_labels(short_name: str) -> list[str]:
+        cached = matching_labels_cache.get(short_name)
+        if cached is None:
+            cached = [
+                label
+                for label in candidates_by_line
+                if _libelle_matches_short_name(label, short_name)
+            ]
+            matching_labels_cache[short_name] = cached
+        return cached
 
     enriched: list[VehiclePosition] = []
     used_gids: set[int] = set()
@@ -363,24 +448,16 @@ async def enrich_vehicles(
         best_distance: float | None = None
 
         if vehicle.line_name and vehicle.lat is not None and vehicle.lon is not None:
-            for sv in saeiv_vehicles:
-                gid = sv.get("gid")
-                libelle = sv.get("line_libelle")
-                lat, lon = sv.get("lat"), sv.get("lon")
-                if (
-                    gid is None
-                    or gid in used_gids
-                    or not libelle
-                    or lat is None
-                    or lon is None
-                    or not _libelle_matches_short_name(libelle, vehicle.line_name)
-                ):
-                    continue
-                distance = _haversine_m(vehicle.lat, vehicle.lon, lat, lon)
-                if distance <= _MAX_MATCH_DISTANCE_M and (
-                    best_distance is None or distance < best_distance
-                ):
-                    best, best_distance = sv, distance
+            for label in _matching_labels(vehicle.line_name):
+                for sv in candidates_by_line[label]:
+                    gid = sv["gid"]
+                    if gid in used_gids:
+                        continue
+                    distance = _haversine_m(vehicle.lat, vehicle.lon, sv["lat"], sv["lon"])
+                    if distance <= _MAX_MATCH_DISTANCE_M and (
+                        best_distance is None or distance < best_distance
+                    ):
+                        best, best_distance = sv, distance
 
         if best is None:
             enriched.append(vehicle)
@@ -447,7 +524,5 @@ async def fetch_deviations(
             line_name,
         )
 
-    async with httpx.AsyncClient() as client:
-        return await _fetch_layer(
-            settings, client, _DEVIATIONS_LAYER, filter_={"actif": True}
-        )
+    client = await get_shared_client()
+    return await _fetch_layer(settings, client, _DEVIATIONS_LAYER, filter_={"actif": True})

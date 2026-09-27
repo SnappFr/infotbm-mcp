@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 import pytest
 
+from infotbm_mcp.cache import TTLCache
 from infotbm_mcp.config import SAEIV_BASE, Settings
 from infotbm_mcp.models import VehiclePosition
 from infotbm_mcp.sources import saeiv
@@ -42,6 +43,12 @@ def _feature(
 def _collection(features: list[dict[str, Any]]) -> dict[str, Any]:
     """Wrap features in a GeoJSON FeatureCollection, as XtraData responds."""
     return {"type": "FeatureCollection", "features": features}
+
+
+@pytest.fixture(autouse=True)
+def _reset_module_cache() -> None:
+    """Give every test a cold cache: the cached SV_LIGNE_A layer otherwise leaks state."""
+    saeiv._cache = TTLCache()
 
 
 @pytest.fixture

@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import asyncio
 
+import httpx
 import pytest
 
-from infotbm_mcp.cache import TTLCache
+from infotbm_mcp import cache as cache_module
+from infotbm_mcp.cache import TTLCache, get_shared_client
 
 
 class _FakeClock:
@@ -134,3 +136,39 @@ class TestConcurrentMisses:
         assert fast_result == "fast"
         assert order[0] == "fast-done"
         await slow_task
+
+
+class TestSharedClient:
+    """get_shared_client must reuse one client per running event loop.
+
+    A per-request ``async with httpx.AsyncClient(...)`` was doing a fresh TLS
+    handshake on every call; the fix only pays off if the client really is
+    reused within a loop and safely replaced across loops (pytest-asyncio
+    hands every test function its own loop, the same shape FastMCP itself
+    does not hit since it only ever has one).
+    """
+
+    @pytest.fixture(autouse=True)
+    def _reset_shared_client(self):
+        """Start each test with no shared client, regardless of test order."""
+        cache_module._shared_client = None
+        cache_module._shared_client_loop = None
+        yield
+        cache_module._shared_client = None
+        cache_module._shared_client_loop = None
+
+    async def test_two_calls_on_the_same_loop_return_the_same_client(self) -> None:
+        """Two calls inside one coroutine, hence one running loop, must share a client."""
+        first = await get_shared_client()
+        second = await get_shared_client()
+
+        assert first is second
+        assert isinstance(first, httpx.AsyncClient)
+
+    def test_a_call_on_a_new_loop_returns_a_new_client(self) -> None:
+        """A call from a different event loop must not reuse the old loop's client."""
+        first = asyncio.run(get_shared_client())
+        second = asyncio.run(get_shared_client())
+
+        assert first is not second
+        assert isinstance(second, httpx.AsyncClient)

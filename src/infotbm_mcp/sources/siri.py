@@ -27,7 +27,7 @@ from typing import Any
 
 import httpx
 
-from ..cache import TTLCache
+from ..cache import TTLCache, get_shared_client
 from ..config import MECATRAN_BASE, Settings
 from ..models import Departure
 
@@ -202,10 +202,10 @@ async def _get_json(
     url = f"{MECATRAN_BASE}/siri/2.0/bordeaux/{endpoint}.json"
     query = {"AccountKey": settings.api_key, **(params or {})}
     try:
-        async with httpx.AsyncClient(timeout=settings.http_timeout) as client:
-            response = await client.get(url, params=query)
-            response.raise_for_status()
-            return response.json()
+        client = await get_shared_client()
+        response = await client.get(url, params=query, timeout=settings.http_timeout)
+        response.raise_for_status()
+        return response.json()
     except httpx.HTTPError as exc:
         raise SiriError(f"SIRI request to {endpoint!r} failed: {exc}") from exc
     except ValueError as exc:
@@ -295,7 +295,7 @@ async def next_departures(
         return await _get_json(settings, "stop-monitoring", {"MonitoringRef": monitoring_ref})
 
     data = await _cache.get_or_set(
-        f"siri:stop-monitoring:{stop_id}", _STOP_MONITORING_TTL_SECONDS, fetch
+        f"siri:stop-monitoring:{stop_id}:{settings.api_key}", _STOP_MONITORING_TTL_SECONDS, fetch
     )
 
     try:
