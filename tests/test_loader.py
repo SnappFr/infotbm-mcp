@@ -261,6 +261,28 @@ class TestNeedsImport:
 
         assert loader.needs_import(engine, settings) is False
 
+    def test_a_reachable_feed_without_etag_counts_as_verified(
+        self, respx_mock, settings, engine, monkeypatch, caplog
+    ) -> None:
+        """No ETag is a permanent answer, not an outage: no one-minute retry loop."""
+        monkeypatch.setattr(loader, "freshness_verified", False)
+        monkeypatch.setattr(loader, "_warned_missing_etag", False)
+        schema.create_core_tables(engine)
+        with engine.begin() as conn:
+            conn.execute(sa.insert(schema.feed_meta).values(id=1))
+            conn.execute(
+                sa.update(schema.feed_meta)
+                .where(schema.feed_meta.c.id == 1)
+                .values(etag="whatever", imported_at=datetime.now(UTC))
+            )
+        respx_mock.head(GTFS_URL).mock(return_value=httpx.Response(200))
+
+        assert loader.needs_import(engine, settings) is False
+        assert loader.needs_import(engine, settings) is False
+        assert loader.freshness_verified is True
+        warnings = [r for r in caplog.records if "without an ETag" in r.getMessage()]
+        assert len(warnings) == 1
+
     def test_flags_whether_the_remote_etag_was_actually_compared(
         self, respx_mock, settings, engine, monkeypatch
     ) -> None:
@@ -584,3 +606,21 @@ class TestBuildLock:
         result = loader.ensure_ready(engine, settings)
 
         assert result is None
+
+    def test_losing_the_lock_leaves_the_cache_unverified(
+        self, settings, engine, monkeypatch
+    ) -> None:
+        """A loser may see a half-built cache, so the server must recheck it soon."""
+        self._prepare_feed_meta(engine)
+        loader._try_acquire_lock(engine, pid=999, now=datetime.now(UTC))
+
+        def stale_but_verified(engine, settings) -> bool:
+            loader.freshness_verified = True
+            return True
+
+        monkeypatch.setattr(loader, "freshness_verified", True)
+        monkeypatch.setattr(loader, "needs_import", stale_but_verified)
+        monkeypatch.setattr(loader, "_wait_for_lock_release", lambda engine: False)
+
+        assert loader.ensure_ready(engine, settings) is None
+        assert loader.freshness_verified is False

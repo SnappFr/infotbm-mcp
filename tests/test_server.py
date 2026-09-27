@@ -45,6 +45,7 @@ def _wire_server_to_mini_gtfs(monkeypatch, mini_gtfs_engine, tmp_path):
     monkeypatch.setattr(server, "_name_cache", None)
     monkeypatch.setattr(server, "_mode_cache", None)
     monkeypatch.setattr(server, "_next_check_at", None)
+    monkeypatch.setattr(server, "_last_imported_at", None)
     monkeypatch.setattr(server.loader, "freshness_verified", True)
     monkeypatch.setattr(
         server.loader, "ensure_ready", lambda engine, settings, force=False: None
@@ -114,6 +115,29 @@ class TestFreshnessThrottle:
         clock[0] += 31
         await _call("list_lines")
         assert len(checks) == 2
+
+
+    async def test_a_rebuild_by_another_instance_invalidates_the_name_memos(
+        self, monkeypatch, clock, checks
+    ) -> None:
+        """No ImportStats here, but feed_meta.imported_at moved: memos must go."""
+        stamps = [datetime(2026, 9, 15, 4, 0, tzinfo=UTC)]
+        monkeypatch.setattr(server, "_feed_imported_at", lambda engine: stamps[-1])
+        interval = server.get_settings().gtfs_check_interval
+
+        await server.get_engine()
+        server._name_cache = ({"60": "B"}, {})
+        server._mode_cache = ({}, {})
+
+        clock[0] += interval + 1
+        await server.get_engine()
+        assert server._name_cache is not None
+
+        stamps.append(datetime(2026, 9, 16, 4, 0, tzinfo=UTC))
+        clock[0] += interval + 1
+        await server.get_engine()
+        assert server._name_cache is None
+        assert server._mode_cache is None
 
 
 class TestErrorMessages:

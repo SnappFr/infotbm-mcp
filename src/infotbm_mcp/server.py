@@ -83,6 +83,10 @@ _SERVICE_DAY_ROLLOVER_HOUR = 4
 _FALLBACK_GRACE = timedelta(minutes=1)
 _name_cache: tuple[dict[str, str], dict[str, str]] | None = None
 _mode_cache: tuple[dict[str, TransportMode], dict[str, TransportMode]] | None = None
+# feed_meta.imported_at as seen at the last freshness check. With several
+# instances sharing one database, only the one that rebuilt gets ImportStats
+# back; the others notice the rebuild through this timestamp moving.
+_last_imported_at: datetime | None = None
 
 
 def _unknown_line(line: str) -> str:
@@ -116,6 +120,49 @@ def get_settings() -> Settings:
     return _settings
 
 
+def _feed_imported_at(engine: Engine) -> datetime | None:
+    """Read when the GTFS cache was last imported, by whichever instance.
+
+    Parameters
+    ----------
+    engine : Engine
+        Database holding the imported GTFS cache.
+
+    Returns
+    -------
+    datetime or None
+        ``feed_meta.imported_at``, or None before the first import.
+    """
+    with engine.connect() as conn:
+        return conn.execute(
+            select(schema.feed_meta.c.imported_at).where(schema.feed_meta.c.id == 1)
+        ).scalar()
+
+
+def _check_feed(
+    engine: Engine, settings: Settings
+) -> tuple[loader.ImportStats | None, datetime | None]:
+    """Run the freshness check, then read the import timestamp it left.
+
+    Both are blocking database work, so they share one worker thread.
+
+    Parameters
+    ----------
+    engine : Engine
+        Database holding the imported GTFS cache.
+    settings : Settings
+        Runtime configuration.
+
+    Returns
+    -------
+    tuple of (ImportStats or None, datetime or None)
+        What :func:`loader.ensure_ready` returned, and
+        ``feed_meta.imported_at`` afterwards.
+    """
+    stats = loader.ensure_ready(engine, settings)
+    return stats, _feed_imported_at(engine)
+
+
 async def get_engine() -> Engine:
     """Return the database engine, importing the GTFS feed if needed.
 
@@ -124,15 +171,18 @@ async def get_engine() -> Engine:
     (an HTTP HEAD to Mecatran) runs at most once per
     ``Settings.gtfs_check_interval``: the feed changes about once a day, and
     paying a round trip on every tool call bought nothing. A check that could
-    not reach Mecatran counts for one minute only, and one that raised (a
-    failed import) does not count at all, so both are retried on a later call.
+    not reach Mecatran, or that lost the build lock to another instance,
+    counts for one minute only, and one that raised (a failed import) does
+    not count at all, so both are retried on a later call. The route and mode
+    memos are dropped whenever ``feed_meta.imported_at`` moved, whichever
+    instance performed the rebuild.
 
     Returns
     -------
     Engine
         A ready SQLAlchemy engine whose GTFS tables are populated.
     """
-    global _engine, _next_check_at
+    global _engine, _next_check_at, _last_imported_at, _name_cache, _mode_cache
     settings = get_settings()
     async with _engine_lock:
         if _engine is None:
@@ -142,12 +192,16 @@ async def get_engine() -> Engine:
             return _engine
         # ensure_ready is synchronous and occasionally slow (download plus
         # import), so it runs in a worker thread to keep the event loop free.
-        stats = await asyncio.to_thread(loader.ensure_ready, _engine, settings)
+        stats, imported_at = await asyncio.to_thread(_check_feed, _engine, settings)
         if stats is not None:
             logger.info("GTFS cache rebuilt: %s", stats)
-            global _name_cache, _mode_cache
+        # Keyed on the shared timestamp, not on stats: another instance may
+        # have rebuilt the tables under us, and our memos would otherwise
+        # serve its predecessor's route names until this process restarts.
+        if stats is not None or imported_at != _last_imported_at:
             _name_cache = None
             _mode_cache = None
+            _last_imported_at = imported_at
         interval = settings.gtfs_check_interval
         if not loader.freshness_verified:
             interval = min(interval, _UNVERIFIED_RETRY_S)
