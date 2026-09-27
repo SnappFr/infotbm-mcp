@@ -1,0 +1,30 @@
+# Keep CI actions and the Python dependency set current without spamming
+# individual PRs for every patch bump: each ecosystem's updates land as one
+# grouped PR per week. commit-message.include "scope" turns the "chore"
+# prefix into "chore(deps): ..." / "chore(deps-dev): ...", which cliff.toml
+# files under the changelog's Dependencies section.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      python-dependencies:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "chore"
+      include: "scope"
