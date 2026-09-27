@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from .models import (
     Departure,
     FeedStatus,
+    Itinerary,
     Line,
     ScheduledDeparture,
     ServiceAlert,
@@ -383,6 +384,89 @@ def _gtfs_clock(gtfs_time: str) -> str:
     if hour < 24:
         return f"{hour:02d}:{minutes}"
     return f"{hour - 24:02d}:{minutes} (next day)"
+
+
+def _duration(seconds: int) -> str:
+    """Write a duration the way a passenger reads it.
+
+    Parameters
+    ----------
+    seconds : int
+        Length of time; sub-minute remainders are dropped.
+
+    Returns
+    -------
+    str
+        ``"25 min"`` or ``"1 h 05"``.
+    """
+    minutes = max(seconds, 0) // 60
+    if minutes < 60:
+        return f"{minutes} min"
+    return f"{minutes // 60} h {minutes % 60:02d}"
+
+
+def format_itineraries(
+    itineraries: list[Itinerary],
+    origin_name: str,
+    destination_name: str,
+    service_date: str,
+    after: str,
+) -> str:
+    """Render planned journeys between two stops.
+
+    Parameters
+    ----------
+    itineraries : list of Itinerary
+        Journeys, best first.
+    origin_name, destination_name : str
+        Names of the two stops, shown in the heading.
+    service_date : str
+        Service date, ISO formatted.
+    after : str
+        Earliest departure searched, as a GTFS time.
+
+    Returns
+    -------
+    str
+        One numbered block per journey: departure and arrival, total
+        duration and number of changes on the first line, then one line per
+        ride and one per change. Times past 24:00 read as "(next day)".
+    """
+    header = (
+        f"{origin_name} -> {destination_name} - {service_date}, "
+        f"leaving from {_gtfs_clock(after)}"
+    )
+    if not itineraries:
+        return (
+            f"{header}\n\nNo direct trip or single-change trip found in the timetable. "
+            "Service may have ended for the day; try a later date or another stop."
+        )
+
+    blocks = [header, "Scheduled times only, from the printed timetable."]
+    for number, trip in enumerate(itineraries, start=1):
+        changes = trip.transfers
+        shape = "direct" if changes == 0 else f"{changes} change" + ("s" if changes > 1 else "")
+        rows = [
+            f"\n{number}. {_gtfs_clock(trip.departure_time)} -> "
+            f"{_gtfs_clock(trip.arrival_time)} ({_duration(trip.duration_seconds)}, {shape})"
+        ]
+        waits = trip.transfer_waits
+        for index, leg in enumerate(trip.legs):
+            rows.append(
+                f"   {line_label(leg.mode, leg.line_name)} towards {leg.destination or '?'}: "
+                f"{leg.board_stop_name} {_gtfs_clock(leg.departure_time)} -> "
+                f"{leg.alight_stop_name} {_gtfs_clock(leg.arrival_time)}"
+            )
+            if index < len(waits):
+                # A change between two platforms of one station names both,
+                # since the passenger has to find the second one.
+                following = trip.legs[index + 1].board_stop_name
+                where = leg.alight_stop_name
+                if following != where:
+                    where += f", walk to {following}"
+                rows.append(f"   change at {where}, {_duration(waits[index])} wait")
+        blocks.append("\n".join(rows))
+    return "\n".join(blocks)
 
 
 def format_vehicles(vehicles: list[VehiclePosition], now: datetime | None = None) -> str:

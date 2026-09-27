@@ -237,6 +237,29 @@ on a raw `stop_id` or a sequence of them (`timetable()` itself now accepts one
 instead of once per platform). Do not conflate this with `stop_group()`'s
 name resolution above.
 
+### Trip planning
+
+`sources/planner.py` backs `plan_trip`: direct journeys and journeys with one
+change, from the static timetable only, never a full RAPTOR. It stays bounded
+by construction: it anchors a `SEARCH_WINDOW_S` (2 h) window on the first
+origin departure at or after the requested time (not on the time itself, so a
+search from 00:00 or across a service gap still finds the first vehicles),
+reads only the trips calling at an origin platform in that window and at a
+destination platform up to one window later, then loads those trips' calls in
+one query. Transfer stops are wherever the two sets of trips meet, keyed on
+`parent_station or stop_id` so two platforms of one station count as one
+place; `MIN_TRANSFER_S` (2 min) stands in for the `transfers.txt` the feed
+lacks. A second leg on the first leg's route is never offered. Results are
+sorted by arrival (direct first on a tie, then later departure) and a
+candidate is dropped when a kept one leaves no earlier with no more changes.
+Times are compared as seconds via `models.gtfs_seconds()`/`gtfs_text()`,
+never as `time` objects, for the same past-24:00 reason as below.
+
+`server.plan_trip` converts "now" to seconds into the service day through
+`_gtfs_instant()` (so 00:30 becomes 24:30 on yesterday's service date), and
+reads a caller's time before `_SERVICE_DAY_ROLLOVER_HOUR` as the night after
+the service date ("01:00" is `25:00:00`), consistent with the rollover rule.
+
 ## Traps
 
 - **GTFS times past 24:00.** `stop_times.departure_time` is stored as zero-padded

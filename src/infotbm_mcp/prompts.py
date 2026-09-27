@@ -133,18 +133,18 @@ def register_prompts(mcp: FastMCP) -> None:
         origin: Annotated[str, Field(description="Stop you leave from")],
         destination: Annotated[str, Field(description="Stop you are going to")],
     ) -> str:
-        """Work out a route between two stops from the lines that serve them."""
+        """Work out a route between two stops, direct or with one change."""
         return (
             f"How do I get from {origin} to {destination} on the TBM network?\n\n"
-            "There is no routing engine here, so build the route from the "
-            "timetable data: resolve both stops with find_stop, list the lines "
-            "serving each of them, and look for a line common to both with "
-            "line_stops. If none exists, find an interchange stop shared by a "
-            "line from each end and propose one connection. Then call "
-            "next_departures at the origin for the line you picked.\n\n"
+            "Call plan_trip with both stops: it searches the timetable for "
+            "direct journeys and journeys with one change, and lists the "
+            "earliest arrivals. If a stop does not resolve, look it up with "
+            "find_stop first. plan_trip reads scheduled times only, so call "
+            "next_departures at the origin for the first line of the journey "
+            "you recommend, to catch a delay or a cancellation.\n\n"
             "Say which line to take and in which direction, naming the terminus "
-            "rather than a direction number, and where to change if there is a "
-            "connection. If no reasonable route comes out of the data, say so "
-            "instead of inventing one.\n\n"
+            "rather than a direction number, where to change and how long the "
+            "wait is. plan_trip does not search journeys with two changes or "
+            "more: if it finds nothing, say so instead of inventing a route.\n\n"
             f"{_STYLE}"
         )

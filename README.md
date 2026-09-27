@@ -22,6 +22,7 @@ géré avec [uv](https://docs.astral.sh/uv/).
 | 🔎 Recherche d'arrêt par nom | Par nom, par code ou par position GPS, aucun identifiant GTFS requis |
 | 🕐 Départs temps réel | Données SIRI-Lite en direct, fusionnées sur tous les quais d'un arrêt |
 | 📅 Horaires théoriques | Premier et dernier départ pour n'importe quelle date couverte par le flux |
+| 🧭 Recherche de trajet | Trajets directs ou avec une correspondance entre deux arrêts, d'après l'horaire théorique |
 | 🚋 Exploration des lignes | Toutes les lignes, et tous les arrêts desservis, sens par sens |
 | 📍 Position des véhicules | Où se trouve un tram, un bus ou un bateau maintenant, éventuellement près d'un arrêt |
 | ⚠️ Perturbations | Les alertes en cours, publiées par ligne |
@@ -51,7 +52,7 @@ fois.
 
 ## 🔧 Outils
 
-Huit outils MCP, qui renvoient tous du texte brut (environ un tiers des
+Neuf outils MCP, qui renvoient tous du texte brut (environ un tiers des
 tokens du JSON, et ça se relit tel quel).
 
 | Outil | Paramètres | Description |
@@ -61,6 +62,7 @@ tokens du JSON, et ça se relit tel quel).
 | `list_lines` | `mode` | Toutes les lignes, groupées par mode (`tram`, `bus`, `boat`) |
 | `line_stops` | `line`, `direction` | Les arrêts desservis par une ligne, dans l'ordre, sens par sens |
 | `timetable` | `stop`, `service_date`, `line`, `direction`, `limit` | Horaire théorique à un arrêt pour une date donnée (par défaut le jour de service en cours, qui reste hier avant 4h du matin), avec premier et dernier départ |
+| `plan_trip` | `origin`, `destination`, `departure_time`, `service_date`, `limit` | Trajets concrets entre deux arrêts, directs ou avec une correspondance, classés par heure d'arrivée : ligne, sens, arrêts de montée et de descente, attente à la correspondance, durée totale |
 | `vehicle_positions` | `line`, `near_stop` | Position actuelle des véhicules, filtrable par ligne ou par proximité |
 | `service_alerts` | `line` | Les perturbations en cours sur le réseau |
 | `feed_status` | aucun | Fraîcheur de chaque source et état du cache local |
@@ -76,6 +78,16 @@ Le service GTFS tourne après minuit : les derniers trams de la nuit sont
 listés sous la date de service de la veille. Sans `service_date` explicite,
 `timetable` affiche donc encore hier avant 4h du matin plutôt que de montrer
 une journée qui vient à peine de commencer.
+
+`plan_trip` cherche dans l'horaire théorique les trajets directs et ceux à
+une seule correspondance, sur une fenêtre de deux heures à partir du premier
+départ possible. Une correspondance se fait au même arrêt ou entre deux
+quais d'une même station, avec au moins deux minutes de battement (le flux
+ne publie pas de `transfers.txt`). Sans `departure_time`, la recherche part
+de maintenant ; une heure avant 4h du matin désigne la nuit qui suit la date
+de service, comme dans le flux. Les trajets à deux correspondances ou plus
+ne sont pas cherchés, et les horaires sont théoriques : un coup d'œil à
+`next_departures` avant de partir reste utile.
 
 Quand SIRI-Lite ne répond rien pour un arrêt (feed temps réel silencieux ou
 en panne), `next_departures` ne renvoie pas une page vide : il calcule un
@@ -97,10 +109,10 @@ récupérer un instantanément, avant même que le cache GTFS ait été construi
 | `around_here` | `latitude`, `longitude`, `radius_m` | « Qu'est-ce que je peux attraper d'où je suis ? » |
 | `plan_route` | `origin`, `destination` | « Comment je vais de A à B ? » |
 
-Attention, il n'y a aucun moteur de calcul d'itinéraire derrière
-`plan_route` : le prompt demande au modèle de reconstituer un trajet à
-partir des lignes qui desservent chaque extrémité, et d'admettre quand les
-données n'en donnent pas plutôt que d'inventer une correspondance.
+`plan_route` s'appuie sur `plan_trip`, qui ne cherche que les trajets
+directs ou à une correspondance : le prompt demande au modèle de vérifier le
+premier départ en temps réel, et d'admettre quand les données ne donnent
+aucun trajet plutôt que d'inventer une correspondance.
 
 ---
 
@@ -138,8 +150,9 @@ option.
 
 ### Limites connues
 
-- Pas de calcul d'itinéraire : hors périmètre, et de toute façon
-  `transfers.txt` est absent du flux.
+- Pas de calcul d'itinéraire complet : `plan_trip` se limite aux trajets
+  directs ou à une correspondance, sur l'horaire théorique, sans marche à
+  pied entre arrêts distincts (`transfers.txt` est absent du flux).
 - Les perturbations sont publiées par ligne, jamais par arrêt.
 - Le taux de remplissage des véhicules n'est jamais remonté par le flux.
 - Le vélo en libre-service (GBFS) et les parcs relais ne sont pas encore
@@ -228,6 +241,7 @@ anglais :
 - « Où est le tram B en ce moment ? »
 - « Y a-t-il des perturbations sur la ligne C ? »
 - « Liste les arrêts de la ligne A dans les deux sens. »
+- « Comment aller de Quinconces à Mériadeck vers 8h30 ? »
 - « Is the TBM feed up to date right now? »
 
 ---
@@ -274,7 +288,7 @@ donc vert sans rien lancer.
 
 ```mermaid
 flowchart TB
-    User[Client LLM / MCP] --> Server[Serveur FastMCP<br/>8 outils, 5 prompts]
+    User[Client LLM / MCP] --> Server[Serveur FastMCP<br/>9 outils, 5 prompts]
 
     subgraph Resolution
         Server --> Resolve[resolve.py<br/>nom vers groupe de quais]

@@ -525,10 +525,10 @@ class TestToolAnnotations:
     """Every tool is read-only: no tool here writes to any store it touches."""
 
     async def test_every_tool_is_annotated_read_only(self) -> None:
-        """All eight registered tools advertise the read-only MCP hints."""
+        """All nine registered tools advertise the read-only MCP hints."""
         async with Client(server.mcp) as client:
             tools = await client.list_tools()
-        assert len(tools) == 8
+        assert len(tools) == 9
         for tool in tools:
             assert tool.annotations is not None, tool.name
             assert tool.annotations.read_only_hint is True, tool.name
@@ -583,7 +583,7 @@ class TestPrompts:
         monkeypatch.setattr(server, "get_engine", _explode)
         async with Client(server.mcp) as client:
             result = await client.get_prompt("plan_route", {"origin": "A", "destination": "B"})
-        assert "line_stops" in result.messages[0].content.text
+        assert "plan_trip" in result.messages[0].content.text
 
 
 class TestCliTransport:
