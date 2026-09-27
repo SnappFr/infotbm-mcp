@@ -140,6 +140,11 @@ class TestUnknownLine:
         )
         assert out == "No line matches 'ZZZ'. Try list_lines to see what exists."
 
+    async def test_timetable_with_an_unknown_line_outside_the_feed(self) -> None:
+        """A date with no service at all must not hide an unknown line."""
+        out = await _call("timetable", stop=STATION_ID, service_date="2030-01-01", line="ZZ")
+        assert out == "No line matches 'ZZ'. Try list_lines to see what exists."
+
     async def test_timetable_with_a_lowercase_line(self) -> None:
         """'b' is tram B, not an unknown line."""
         out = await _call(

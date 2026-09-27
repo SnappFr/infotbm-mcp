@@ -7,6 +7,8 @@ two calendar_dates exceptions, and departures crossing midnight.
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
 from infotbm_mcp.db.search import search_stops_by_name
@@ -53,6 +55,14 @@ class TestTimetableCalendar:
         assert len(special) == 1
         assert special[0].departure_time == "10:00:00"
         assert special[0].line_name == "B"
+
+
+    def test_unknown_line_is_reported_on_a_date_without_service(
+        self, mini_gtfs_engine
+    ) -> None:
+        """Line resolution comes before the calendar, so ZZ is not just an empty day."""
+        with pytest.raises(gtfs_static.UnknownLineError):
+            gtfs_static.timetable(mini_gtfs_engine, STATION_ID, date(2030, 1, 1), line="ZZ")
 
 
 class TestMidnightCrossing:

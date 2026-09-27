@@ -752,15 +752,17 @@ def timetable(
     """
     references = [stop_id] if isinstance(stop_id, str) else list(stop_id)
     stop_ids = _stop_ids_in_scope_many(engine, references)
-    active_services = _active_service_ids(engine, date)
-    if not active_services:
-        return []
-
+    # The line is resolved before the calendar check: an unknown line is a
+    # caller mistake worth reporting even on a date with no service at all.
     route_id = None
     if line is not None:
         route_id = _resolve_route_id(engine, line)
         if route_id is None:
             raise UnknownLineError(f"No line found matching route_id or short_name {line!r}")
+
+    active_services = _active_service_ids(engine, date)
+    if not active_services:
+        return []
 
     statement = (
         sa.select(
