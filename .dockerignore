@@ -1,0 +1,46 @@
+# Version control. The Dockerfile gets the package version from a build arg
+# (SETUPTOOLS_SCM_PRETEND_VERSION / hatch-vcs' fallback_version) instead of
+# `git describe`, precisely so `.git` never has to enter the build context:
+# a worktree checkout's `.git` is a pointer file to a directory outside this
+# tree anyway, so copying it would not resolve tags even if it were included.
+.git
+.gitignore
+.gitattributes
+
+# Local caches and virtualenvs; never something the image should ship.
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+
+# Test/lint artifacts and the offline test databases, irrelevant at runtime.
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+compose.test.yaml
+
+# IDE/OS noise.
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Secrets that must never land in an image layer.
+.env
+.env.*
+*.key
+*.pem
+
+# Claude Code project state; irrelevant to the image and sometimes large.
+.claude/
+
+# Re-declared last since blocklist patterns are order-independent, but this
+# keeps intent obvious: never let a stray Dockerfile variant balloon context.
+Dockerfile*
+!Dockerfile
+.dockerignore

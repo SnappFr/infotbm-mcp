@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hmac
 import re
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -30,7 +31,12 @@ from fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import Field
 from sqlalchemy import Engine, create_engine, select
+from starlette.middleware import Middleware
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
 
+from . import __version__
 from .cache import aclose_shared_client
 from .config import Settings, load_settings, setup_logging
 from .db import loader, schema
@@ -102,6 +108,115 @@ mcp = FastMCP(
 # no wiring of their own; keeping them here would double the length of the
 # file for no benefit.
 register_prompts(mcp)
+
+# Path the auth middleware below always lets through, so an orchestrator's
+# liveness probe never needs the bearer token.
+_HEALTH_PATH = "/health"
+
+
+@mcp.custom_route(_HEALTH_PATH, methods=["GET"], include_in_schema=False)
+async def _health(_request: Request) -> Response:
+    """Answer a liveness probe without touching the GTFS cache or the network.
+
+    Deliberately cheap: it must stay accurate even while the database is
+    mid-import or an upstream feed is down, so it reports only that the
+    process itself is alive and answering HTTP.
+
+    Parameters
+    ----------
+    _request : Request
+        The incoming health-check request; unused.
+
+    Returns
+    -------
+    Response
+        ``200`` with ``{"status": "ok", "version": ...}``, always.
+    """
+    return JSONResponse({"status": "ok", "version": __version__})
+
+
+class _BearerAuthMiddleware(BaseHTTPMiddleware):
+    """Require ``Authorization: Bearer <token>`` on every request but health.
+
+    A small ASGI middleware rather than a :class:`fastmcp.server.auth.TokenVerifier`:
+    the latter wires up OAuth-style protected-resource metadata this server has
+    no use for (there is one static token, not a token issuer), so it would add
+    machinery without adding safety. Comparison uses :func:`hmac.compare_digest`
+    so a timing attack cannot narrow the token down a character at a time.
+    """
+
+    def __init__(self, app, token: str) -> None:
+        """Store the expected token.
+
+        Parameters
+        ----------
+        app : ASGIApp
+            The application this middleware wraps.
+        token : str
+            The bearer token every request but ``/health`` must present.
+        """
+        super().__init__(app)
+        self._token = token
+
+    async def dispatch(self, request: Request, call_next):
+        """Reject a request lacking a matching bearer token.
+
+        Parameters
+        ----------
+        request : Request
+            The incoming request.
+        call_next : Callable
+            Starlette's continuation to the next handler.
+
+        Returns
+        -------
+        Response
+            ``401`` on a missing or wrong token, otherwise the wrapped app's
+            own response.
+        """
+        if request.url.path == _HEALTH_PATH:
+            return await call_next(request)
+        scheme, _, credential = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not hmac.compare_digest(credential, self._token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        return await call_next(request)
+
+
+def _http_middleware(settings: Settings) -> list[Middleware] | None:
+    """Build the HTTP transport's middleware stack from settings.
+
+    Parameters
+    ----------
+    settings : Settings
+        Runtime configuration; only ``http_token`` matters here.
+
+    Returns
+    -------
+    list of Middleware or None
+        A single bearer-auth middleware when ``http_token`` is set, otherwise
+        ``None`` so ``mcp.run``/``mcp.http_app`` keep their own default (no
+        middleware at all).
+    """
+    if not settings.http_token:
+        return None
+    return [Middleware(_BearerAuthMiddleware, token=settings.http_token)]
+
+
+def _is_loopback(host: str) -> bool:
+    """Tell whether an HTTP bind address is reachable only from this machine.
+
+    Parameters
+    ----------
+    host : str
+        The interface passed to ``--host``/``INFOTBM_HOST``.
+
+    Returns
+    -------
+    bool
+        True for ``127.0.0.1``, ``::1`` or ``localhost``; False for anything
+        else, including ``0.0.0.0`` and ``::``, which bind every interface.
+    """
+    return host in {"127.0.0.1", "::1", "localhost"}
 
 
 def _annotations(title: str) -> ToolAnnotations:
@@ -1331,13 +1446,28 @@ def main(argv: Sequence[str] | None = None) -> None:
         Arguments to parse, excluding the program name. ``None`` reads
         ``sys.argv[1:]``.
     """
-    args = parse_args(argv, get_settings())
+    settings = get_settings()
+    args = parse_args(argv, settings)
     logger.info("starting infotbm MCP server (transport=%s)", args.transport)
     if args.transport == "http":
         # stdout must stay untouched even here: logs already go to stderr via
         # setup_logging(), and the http transport itself speaks only over the
         # network, never over stdio.
-        mcp.run(transport="http", host=args.host, port=args.port)
+        run_kwargs: dict = {"transport": "http", "host": args.host, "port": args.port}
+        middleware = _http_middleware(settings)
+        if middleware is not None:
+            run_kwargs["middleware"] = middleware
+        elif not _is_loopback(args.host):
+            # No credential and reachable from outside this machine: every MCP
+            # tool (including the ones that hit live upstream feeds) would be
+            # open to anyone who can route to this host and port.
+            logger.warning(
+                "HTTP transport binds %s:%s with no INFOTBM_HTTP_TOKEN set; "
+                "the MCP endpoint is unauthenticated and reachable beyond this machine",
+                args.host,
+                args.port,
+            )
+        mcp.run(**run_kwargs)
     else:
         mcp.run()
 

@@ -74,6 +74,13 @@ class Settings:
         Interface the HTTP transport binds to. Ignored for stdio.
     port : int
         Port the HTTP transport listens on. Ignored for stdio.
+    http_token : str or None
+        Bearer token the HTTP transport requires on every MCP request
+        (``Authorization: Bearer <token>``) when set. ``None`` (the default)
+        leaves the endpoint unauthenticated, which is fine on loopback but not
+        for a host reachable from outside the machine. Ignored for stdio and
+        never logged. ``/health`` stays unauthenticated regardless, since a
+        liveness probe cannot be expected to carry a credential.
     """
 
     api_key: str = PUBLIC_MECATRAN_KEY
@@ -87,6 +94,7 @@ class Settings:
     transport: str = "stdio"
     host: str = "127.0.0.1"
     port: int = 8000
+    http_token: str | None = None
 
     @property
     def gtfs_archive(self) -> Path:
@@ -130,6 +138,7 @@ def load_settings() -> Settings:
         transport=os.environ.get("INFOTBM_TRANSPORT", "stdio"),
         host=os.environ.get("INFOTBM_HOST", "127.0.0.1"),
         port=int(os.environ.get("INFOTBM_PORT", "8000")),
+        http_token=os.environ.get("INFOTBM_HTTP_TOKEN") or None,
     )
 
 

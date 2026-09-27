@@ -1,0 +1,36 @@
+# Example deployment of the infotbm MCP server itself, over HTTP, for several
+# clients to share. This is unrelated to compose.test.yaml, which only stands
+# up throwaway Postgres/MySQL containers for the cross-backend test suite.
+#
+# Quick start:
+#   INFOTBM_HTTP_TOKEN=$(openssl rand -hex 32) docker compose up --build
+#
+# INFOTBM_HTTP_TOKEN is optional but strongly recommended once the server is
+# reachable from outside the host: without it the MCP endpoint answers any
+# caller that can route to it (see the README's "Déploiement HTTP" section).
+services:
+  infotbm-mcp:
+    build: .
+    image: infotbm-mcp:local
+    ports:
+      - "8000:8000"
+    environment:
+      INFOTBM_HTTP_TOKEN: ${INFOTBM_HTTP_TOKEN:-}
+      # A file-backed SQLite cache is enough for one instance; point
+      # DATABASE_URL at Postgres/MySQL instead to share the cache across
+      # several replicas (see CLAUDE.md's "two-level lock" section).
+      # DATABASE_URL: postgresql+psycopg://tbm:tbm@postgres:5432/tbm
+    volumes:
+      # Keeps the downloaded GTFS archive and the imported SQLite cache
+      # across restarts, so a redeploy does not re-download or re-import.
+      - infotbm-cache:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=2).read()"]
+      interval: 30s
+      timeout: 3s
+      start_period: 10s
+      retries: 3
+    restart: unless-stopped
+
+volumes:
+  infotbm-cache:
