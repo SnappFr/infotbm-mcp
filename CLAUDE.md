@@ -307,6 +307,19 @@ the service date ("01:00" is `25:00:00`), consistent with the rollover rule.
   list, logged as a warning. `feed_status` wraps everything in a bare
   `except Exception` on purpose: it must report health even when the thing it
   reports on is broken.
+- **Alerts are line-scoped in practice, stop-scoped filtering is layered on
+  top.** `informed_entity` on the live TBM feed always carries a `route_id`,
+  never a `stop_id` (see `sources/gtfs_rt.py`'s module docstring), but the
+  GTFS-RT spec allows a `stop_id` too, so `ServiceAlert.stop_ids` still
+  records one when present. `service_alerts(stop=...)` and the "Alerts"
+  section `next_departures` appends both resolve the stop through
+  `_resolve_group` and widen the match to `gtfs_static.routes_serving_stops`,
+  since that route check is what actually filters real alerts.
+  `server._stop_alerts` is the one place this is swallowed into an empty
+  list on any failure (feed outage or GTFS cache unreachable): an alerts
+  outage must never break the departure board it decorates, unlike
+  `service_alerts` called directly, which still reports a feed outage
+  explicitly.
 - **SAEIV matching is heuristic and optional.** It joins to GTFS lines by fuzzy
   label matching plus a 500 m proximity match, and is documented to fail
   honestly (no match) rather than mismatch. Gated on `BM_API_TOKEN`; everything

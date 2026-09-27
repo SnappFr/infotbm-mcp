@@ -268,8 +268,12 @@ class VehiclePosition(BaseModel):
 class ServiceAlert(BaseModel):
     """A disruption published on the network.
 
-    The TBM feed scopes alerts to lines only: no alert carries a stop, so there
-    is intentionally no stop field here.
+    Every alert observed live on the TBM feed scopes to lines only, but the
+    GTFS-RT specification also allows an ``informed_entity`` to name a stop
+    directly, so :attr:`stop_ids` is kept (usually empty) rather than assumed
+    unused. ``service_alerts(stop=...)`` and the ``next_departures`` alerts
+    section both widen a stop filter to the lines serving that stop, since
+    that is how disruptions are scoped in practice.
     """
 
     id: str
@@ -279,6 +283,10 @@ class ServiceAlert(BaseModel):
     cause: str | None = None
     line_ids: list[str] = Field(default_factory=list)
     line_names: list[str] = Field(default_factory=list)
+    stop_ids: list[str] = Field(
+        default_factory=list,
+        description="GTFS stop_id values named directly by informed_entity, usually empty",
+    )
     starts_at: datetime | None = None
     ends_at: datetime | None = None
     url: str | None = None
