@@ -44,6 +44,8 @@ def _wire_server_to_mini_gtfs(monkeypatch, mini_gtfs_engine, tmp_path):
     )
     monkeypatch.setattr(server, "_name_cache", None)
     monkeypatch.setattr(server, "_mode_cache", None)
+    monkeypatch.setattr(server, "_next_check_at", None)
+    monkeypatch.setattr(server.loader, "freshness_verified", True)
     monkeypatch.setattr(
         server.loader, "ensure_ready", lambda engine, settings, force=False: None
     )
@@ -54,6 +56,59 @@ async def _call(tool: str, **arguments) -> str:
     async with Client(server.mcp) as client:
         result = await client.call_tool(tool, arguments)
         return result.data
+
+
+class TestFreshnessThrottle:
+    """The GTFS freshness check must not run on every single tool call."""
+
+    @pytest.fixture
+    def clock(self, monkeypatch) -> list[float]:
+        """Replace the server's monotonic clock with a settable one."""
+        now = [1000.0]
+        monkeypatch.setattr(server, "monotonic", lambda: now[0])
+        return now
+
+    @pytest.fixture
+    def checks(self, monkeypatch) -> list[int]:
+        """Count calls to ``loader.ensure_ready``."""
+        calls: list[int] = []
+
+        def counting(engine, settings, force=False):
+            calls.append(1)
+
+        monkeypatch.setattr(server.loader, "ensure_ready", counting)
+        return calls
+
+    async def test_second_call_within_the_interval_skips_the_check(
+        self, clock, checks
+    ) -> None:
+        """Only the first of two quick calls pays for the HEAD request."""
+        await _call("list_lines")
+        clock[0] += 10
+        await _call("list_lines")
+        assert len(checks) == 1
+
+    async def test_check_runs_again_once_the_interval_has_elapsed(
+        self, clock, checks
+    ) -> None:
+        """After gtfs_check_interval seconds the feed is checked again."""
+        await _call("list_lines")
+        clock[0] += server.get_settings().gtfs_check_interval + 1
+        await _call("list_lines")
+        assert len(checks) == 2
+
+    async def test_unverified_check_is_retried_after_a_minute(
+        self, monkeypatch, clock, checks
+    ) -> None:
+        """A HEAD that never reached Mecatran is not trusted for a full hour."""
+        monkeypatch.setattr(server.loader, "freshness_verified", False)
+        await _call("list_lines")
+        clock[0] += 30
+        await _call("list_lines")
+        assert len(checks) == 1
+        clock[0] += 31
+        await _call("list_lines")
+        assert len(checks) == 2
 
 
 class TestErrorMessages:

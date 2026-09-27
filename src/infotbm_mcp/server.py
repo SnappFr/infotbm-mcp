@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import date, datetime
+from time import monotonic
 from typing import Annotated
 
 from fastmcp import FastMCP
@@ -63,6 +64,13 @@ register_prompts(mcp)
 _settings: Settings | None = None
 _engine: Engine | None = None
 _engine_lock = asyncio.Lock()
+# Monotonic deadline before which get_engine() skips the GTFS freshness check.
+# None means "never checked in this process", so the first call always checks.
+_next_check_at: float | None = None
+# How soon a freshness check that could not reach Mecatran is retried. Short,
+# because such a check proved nothing, but not zero, so an outage does not add
+# a full http_timeout to every tool call either.
+_UNVERIFIED_RETRY_S = 60.0
 _name_cache: tuple[dict[str, str], dict[str, str]] | None = None
 _mode_cache: tuple[dict[str, TransportMode], dict[str, TransportMode]] | None = None
 
@@ -85,18 +93,26 @@ async def get_engine() -> Engine:
     """Return the database engine, importing the GTFS feed if needed.
 
     The import is guarded by a lock so two concurrent tool calls on a cold
-    cache do not both download twenty megabytes.
+    cache do not both download twenty megabytes. The freshness check itself
+    (an HTTP HEAD to Mecatran) runs at most once per
+    ``Settings.gtfs_check_interval``: the feed changes about once a day, and
+    paying a round trip on every tool call bought nothing. A check that could
+    not reach Mecatran counts for one minute only, and one that raised (a
+    failed import) does not count at all, so both are retried on a later call.
 
     Returns
     -------
     Engine
         A ready SQLAlchemy engine whose GTFS tables are populated.
     """
-    global _engine
+    global _engine, _next_check_at
     settings = get_settings()
     async with _engine_lock:
         if _engine is None:
             _engine = create_engine(settings.database_url, future=True)
+        started = monotonic()
+        if _next_check_at is not None and started < _next_check_at:
+            return _engine
         # ensure_ready is synchronous and occasionally slow (download plus
         # import), so it runs in a worker thread to keep the event loop free.
         stats = await asyncio.to_thread(loader.ensure_ready, _engine, settings)
@@ -105,6 +121,10 @@ async def get_engine() -> Engine:
             global _name_cache, _mode_cache
             _name_cache = None
             _mode_cache = None
+        interval = settings.gtfs_check_interval
+        if not loader.freshness_verified:
+            interval = min(interval, _UNVERIFIED_RETRY_S)
+        _next_check_at = started + interval
     return _engine
 
 
