@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hmac
+import re
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, time, timedelta
@@ -26,27 +28,45 @@ from time import monotonic
 from typing import Annotated
 
 from fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 from pydantic import Field
 from sqlalchemy import Engine, create_engine, select
+from starlette.middleware import Middleware
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
 
+from . import __version__
 from .cache import aclose_shared_client
 from .config import Settings, load_settings, setup_logging
 from .db import loader, schema
 from .formatting import (
     PARIS,
+    format_alert_summary,
     format_alerts,
+    format_bike_stations,
     format_departures,
     format_feed_status,
+    format_itineraries,
     format_line_stops,
     format_lines,
+    format_park_and_ride,
     format_stops,
     format_timetable,
     format_vehicles,
 )
-from .models import Departure, FeedHealth, FeedStatus, TransportMode, VehiclePosition
+from .models import (
+    Departure,
+    FeedHealth,
+    FeedStatus,
+    ServiceAlert,
+    TransportMode,
+    VehiclePosition,
+    gtfs_text,
+)
 from .prompts import register_prompts
 from .resolve import StopGroup, mode_lookup, stop_group
-from .sources import gtfs_rt, gtfs_static, saeiv, siri
+from .sources import bm_opendata, gtfs_rt, gtfs_static, planner, saeiv, siri
 
 logger = setup_logging()
 
@@ -88,6 +108,149 @@ mcp = FastMCP(
 # no wiring of their own; keeping them here would double the length of the
 # file for no benefit.
 register_prompts(mcp)
+
+# Path the auth middleware below always lets through, so an orchestrator's
+# liveness probe never needs the bearer token.
+_HEALTH_PATH = "/health"
+
+
+@mcp.custom_route(_HEALTH_PATH, methods=["GET"], include_in_schema=False)
+async def _health(_request: Request) -> Response:
+    """Answer a liveness probe without touching the GTFS cache or the network.
+
+    Deliberately cheap: it must stay accurate even while the database is
+    mid-import or an upstream feed is down, so it reports only that the
+    process itself is alive and answering HTTP.
+
+    Parameters
+    ----------
+    _request : Request
+        The incoming health-check request; unused.
+
+    Returns
+    -------
+    Response
+        ``200`` with ``{"status": "ok", "version": ...}``, always.
+    """
+    return JSONResponse({"status": "ok", "version": __version__})
+
+
+class _BearerAuthMiddleware(BaseHTTPMiddleware):
+    """Require ``Authorization: Bearer <token>`` on every request but health.
+
+    A small ASGI middleware rather than a :class:`fastmcp.server.auth.TokenVerifier`:
+    the latter wires up OAuth-style protected-resource metadata this server has
+    no use for (there is one static token, not a token issuer), so it would add
+    machinery without adding safety. Comparison uses :func:`hmac.compare_digest`
+    so a timing attack cannot narrow the token down a character at a time.
+    """
+
+    def __init__(self, app, token: str) -> None:
+        """Store the expected token.
+
+        Parameters
+        ----------
+        app : ASGIApp
+            The application this middleware wraps.
+        token : str
+            The bearer token every request but ``/health`` must present.
+        """
+        super().__init__(app)
+        self._token = token
+
+    async def dispatch(self, request: Request, call_next):
+        """Reject a request lacking a matching bearer token.
+
+        Parameters
+        ----------
+        request : Request
+            The incoming request.
+        call_next : Callable
+            Starlette's continuation to the next handler.
+
+        Returns
+        -------
+        Response
+            ``401`` on a missing or wrong token, otherwise the wrapped app's
+            own response.
+        """
+        if request.url.path == _HEALTH_PATH:
+            return await call_next(request)
+        scheme, _, credential = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not hmac.compare_digest(credential, self._token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        return await call_next(request)
+
+
+def _http_middleware(settings: Settings) -> list[Middleware] | None:
+    """Build the HTTP transport's middleware stack from settings.
+
+    Parameters
+    ----------
+    settings : Settings
+        Runtime configuration; only ``http_token`` matters here.
+
+    Returns
+    -------
+    list of Middleware or None
+        A single bearer-auth middleware when ``http_token`` is set, otherwise
+        ``None`` so ``mcp.run``/``mcp.http_app`` keep their own default (no
+        middleware at all).
+    """
+    if not settings.http_token:
+        return None
+    return [Middleware(_BearerAuthMiddleware, token=settings.http_token)]
+
+
+def _is_loopback(host: str) -> bool:
+    """Tell whether an HTTP bind address is reachable only from this machine.
+
+    Parameters
+    ----------
+    host : str
+        The interface passed to ``--host``/``INFOTBM_HOST``.
+
+    Returns
+    -------
+    bool
+        True for ``127.0.0.1``, ``::1`` or ``localhost``; False for anything
+        else, including ``0.0.0.0`` and ``::``, which bind every interface.
+    """
+    return host in {"127.0.0.1", "::1", "localhost"}
+
+
+def _annotations(title: str) -> ToolAnnotations:
+    """Build the MCP annotations shared by every tool in this module.
+
+    Every tool here only reads: none writes to the GTFS cache, SIRI, GTFS-RT
+    or the Bordeaux Métropole open-data layers, so
+    ``readOnlyHint``/``destructiveHint``/``idempotentHint`` are the same for
+    every tool and only ``title`` varies. ``openWorldHint`` is fixed ``True``
+    too: the real-time tools (next_departures, vehicle_positions,
+    service_alerts, feed_status, bike_stations, park_and_ride) call live
+    upstream feeds directly, and the GTFS-backed ones (find_stop, list_lines,
+    line_stops, timetable, plan_trip) go through :func:`get_engine`, which can itself
+    trigger a fresh HTTP download of the static feed from Mecatran. Every
+    tool can therefore reach outside this process, so none is a closed-world
+    tool.
+
+    Parameters
+    ----------
+    title : str
+        Short human-facing name shown instead of the Python function name.
+
+    Returns
+    -------
+    ToolAnnotations
+        Annotations to pass as ``@mcp.tool(annotations=...)``.
+    """
+    return ToolAnnotations(
+        title=title,
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=True,
+    )
 
 _settings: Settings | None = None
 _engine: Engine | None = None
@@ -371,6 +534,83 @@ def _matches_direction(destination: str | None, wanted: str | None) -> bool:
     return bool(destination) and wanted.casefold() in destination.casefold()
 
 
+def _filter_alerts_by_stop(
+    alerts: list[ServiceAlert], group: StopGroup, route_ids: set[str]
+) -> list[ServiceAlert]:
+    """Keep the alerts that plausibly affect one stop group.
+
+    An alert matches when it names one of the group's platforms or their
+    parent station directly (rare in practice; see
+    :mod:`infotbm_mcp.sources.gtfs_rt`), or when it names a route serving the
+    group. TBM alerts are documented to always scope to a line, never a stop,
+    so the route check is what actually does the work.
+
+    Parameters
+    ----------
+    alerts : list of ServiceAlert
+        Alerts already resolved (and, when a line filter was given, already
+        narrowed to it).
+    group : StopGroup
+        Platforms the caller means by "this stop".
+    route_ids : set of str
+        route_id values serving `group`, from
+        :func:`infotbm_mcp.sources.gtfs_static.routes_serving_stops`.
+
+    Returns
+    -------
+    list of ServiceAlert
+        The alerts affecting this stop group.
+    """
+    stop_ids = set(group.ids) | {s.parent_station for s in group.stops if s.parent_station}
+    return [
+        alert
+        for alert in alerts
+        if (set(alert.stop_ids) & stop_ids) or (set(alert.line_ids) & route_ids)
+    ]
+
+
+async def _stop_alerts(
+    settings: Settings, group: StopGroup, line: str | None
+) -> list[ServiceAlert]:
+    """Fetch the alerts affecting one stop group, never raising.
+
+    Feeds the "Alerts" section ``next_departures`` appends to its board. An
+    alerts outage must never break that board, unlike ``service_alerts``
+    (which reports a feed outage explicitly, since there a caller asked for
+    alerts specifically), so every failure here -- the alerts feed itself, or
+    resolving which routes serve the stop -- degrades to an empty list,
+    logged as a warning, mirroring the `saeiv` enrichment convention.
+
+    Parameters
+    ----------
+    settings : Settings
+        Runtime configuration.
+    group : StopGroup
+        Platforms to fetch alerts for.
+    line : str or None
+        Optional line filter, ANDed with the stop scope.
+
+    Returns
+    -------
+    list of ServiceAlert
+        The matching alerts, or an empty list on any failure (feed outage or
+        GTFS cache unavailable), each logged as a warning.
+    """
+    try:
+        route_names, _ = await _name_maps()
+        alerts = await gtfs_rt.service_alerts(settings, line=line, route_names=route_names)
+    except gtfs_rt.GtfsRtError as exc:
+        logger.warning("Alert feed unavailable for stop %s: %s", group.name, exc)
+        return []
+    try:
+        engine = await get_engine()
+        route_ids = await asyncio.to_thread(gtfs_static.routes_serving_stops, engine, group.ids)
+    except Exception as exc:  # noqa: BLE001 - alerts must never break the caller
+        logger.warning("Could not resolve routes for stop %s: %s", group.name, exc)
+        route_ids = set()
+    return _filter_alerts_by_stop(alerts, group, route_ids)
+
+
 def _timetable_for_group(engine, group: StopGroup, day, line, direction=None):
     """Merge the scheduled departures of every platform of a stop.
 
@@ -461,6 +701,59 @@ def _gtfs_instant(service_day: date, gtfs_time: str) -> datetime:
     return origin + elapsed
 
 
+# "8:30", "08:30", "08:30:00", or the French "8h30". Hours up to 47 so that a
+# caller already speaking GTFS ("24:30" for half past midnight) is understood.
+_CLOCK_RE = re.compile(r"^\s*(\d{1,2})\s*[:hH]\s*(\d{2})(?::(\d{2}))?\s*$")
+
+
+def _parse_clock(text: str) -> int | None:
+    """Read a requested departure time as seconds into the service day.
+
+    Parameters
+    ----------
+    text : str
+        A clock time such as ``"08:30"``, ``"8h30"`` or ``"24:30:00"``.
+
+    Returns
+    -------
+    int or None
+        Seconds since the service day's origin, or None when unreadable. A
+        time before ``_SERVICE_DAY_ROLLOVER_HOUR`` is moved past 24:00:
+        "01:00" on a service day is the night after it, since the service
+        day itself only starts at the rollover.
+    """
+    match = _CLOCK_RE.match(text)
+    if match is None:
+        return None
+    hours, minutes, seconds = int(match[1]), int(match[2]), int(match[3] or 0)
+    if hours > 47 or minutes > 59 or seconds > 59:
+        return None
+    if hours < _SERVICE_DAY_ROLLOVER_HOUR:
+        hours += 24
+    return hours * 3600 + minutes * 60 + seconds
+
+
+def _seconds_into_service_day(service_day: date, now: datetime) -> int:
+    """Measure how far into a service day an instant lies, as GTFS counts it.
+
+    Parameters
+    ----------
+    service_day : datetime.date
+        The service date.
+    now : datetime
+        Aware instant, any timezone.
+
+    Returns
+    -------
+    int
+        Seconds since the service day's origin (see :func:`_gtfs_instant`),
+        so 00:30 the next morning comes out as 24:30, the way the feed writes
+        night runs. Negative when `now` precedes the service day.
+    """
+    origin = _gtfs_instant(service_day, "00:00:00")
+    return int((now.astimezone(UTC) - origin).total_seconds())
+
+
 def _upcoming_from_schedule(
     engine, group: StopGroup, now: datetime, line, direction, limit: int,
     delays: dict[str, int],
@@ -538,7 +831,7 @@ def _upcoming_from_schedule(
     return board[:limit]
 
 
-@mcp.tool
+@mcp.tool(annotations=_annotations("Find stop"))
 async def find_stop(
     query: Annotated[
         str | None, Field(description="Stop name or code to search for, e.g. 'Quinconces'")
@@ -562,7 +855,7 @@ async def find_stop(
     return format_stops(stops, query=query)
 
 
-@mcp.tool
+@mcp.tool(annotations=_annotations("Next departures"))
 async def next_departures(
     stop: Annotated[str, Field(description="Stop name or GTFS stop id, e.g. 'Quinconces'")],
     line: Annotated[
@@ -580,7 +873,9 @@ async def next_departures(
     feed answers per platform, so all of them are queried at once and merged.
     Falls back to the printed timetable when the live feed has nothing,
     listing what is still scheduled from now on (marked "scheduled only"),
-    with GTFS-RT delays applied where that feed knows them.
+    with GTFS-RT delays applied where that feed knows them. An "Alerts"
+    section trails the board when a disruption affects this stop or the
+    `line` filter given; an alerts outage never hides the board itself.
     """
     group = await _resolve_group(stop)
     if group is None:
@@ -597,7 +892,14 @@ async def next_departures(
             logger.warning("SIRI unavailable for stop %s: %s", stop_id, exc)
             return []
 
-    batches = await asyncio.gather(*(one(stop_id) for stop_id in group.ids))
+    # Alerts are fetched alongside the SIRI calls, not after them: neither
+    # depends on the other, and the alerts feed swallows its own failures
+    # (see _stop_alerts), so it can never slow down or break the board.
+    batches, alerts = await asyncio.gather(
+        asyncio.gather(*(one(stop_id) for stop_id in group.ids)),
+        _stop_alerts(settings, group, line),
+    )
+    alert_summary = format_alert_summary(alerts)
 
     # The same vehicle can be reported by two adjacent platforms of the same
     # station; keep one entry per line, destination and time.
@@ -616,8 +918,9 @@ async def next_departures(
             break
 
     if merged:
-        return format_departures(
-            merged, group.name, group.primary.id, platforms=len(group.stops)
+        return (
+            format_departures(merged, group.name, group.primary.id, platforms=len(group.stops))
+            + alert_summary
         )
 
     # Nothing from SIRI: show what the timetable says is still to come rather
@@ -636,12 +939,15 @@ async def next_departures(
         )
     except gtfs_static.UnknownLineError:
         return _unknown_line(line)
-    return format_departures(
-        upcoming, group.name, group.primary.id, now=now, platforms=len(group.stops)
+    return (
+        format_departures(
+            upcoming, group.name, group.primary.id, now=now, platforms=len(group.stops)
+        )
+        + alert_summary
     )
 
 
-@mcp.tool
+@mcp.tool(annotations=_annotations("List lines"))
 async def list_lines(
     mode: Annotated[
         str | None, Field(description="Filter by mode: 'tram', 'bus' or 'boat'")
@@ -659,7 +965,7 @@ async def list_lines(
     return format_lines(lines)
 
 
-@mcp.tool
+@mcp.tool(annotations=_annotations("Line stops"))
 async def line_stops(
     line: Annotated[str, Field(description="Line short name or id, e.g. 'B' or '11'")],
     direction: Annotated[
@@ -693,7 +999,7 @@ async def line_stops(
     return format_line_stops(described, labelled)
 
 
-@mcp.tool
+@mcp.tool(annotations=_annotations("Timetable"))
 async def timetable(
     stop: Annotated[str, Field(description="Stop name or GTFS stop id")],
     service_date: Annotated[
@@ -747,7 +1053,108 @@ async def timetable(
     )
 
 
-@mcp.tool
+@mcp.tool(annotations=_annotations("Trip planner"))
+async def plan_trip(
+    origin: Annotated[str, Field(description="Stop you leave from: name or GTFS stop id")],
+    destination: Annotated[
+        str, Field(description="Stop you are going to: name or GTFS stop id")
+    ],
+    departure_time: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Leave at or after this time, HH:MM; defaults to now. A time "
+                "before 04:00 means the night after the service date"
+            )
+        ),
+    ] = None,
+    service_date: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Date as YYYY-MM-DD; defaults to the current service day: "
+                "before 04:00 that is yesterday's date"
+            )
+        ),
+    ] = None,
+    limit: Annotated[int, Field(description="Maximum journeys listed", ge=1, le=10)] = 3,
+) -> str:
+    """Find concrete journeys between two stops, direct or with one change.
+
+    Answers "how do I get from Quinconces to Mériadeck" with actual vehicles
+    and times from the printed timetable: which line to board, towards which
+    terminus, where to change and how long the wait is. Journeys needing two
+    changes or more are not searched. When nothing runs any more that
+    service day, the first journeys of the next one are given instead, and
+    said so. Times are scheduled ones; check next_departures at the origin
+    for live delays before leaving.
+    """
+    origin_group = await _resolve_group(origin)
+    if origin_group is None:
+        return f"No stop matches {origin!r}. Try find_stop to look it up."
+    destination_group = await _resolve_group(destination)
+    if destination_group is None:
+        return f"No stop matches {destination!r}. Try find_stop to look it up."
+    if set(origin_group.ids) & set(destination_group.ids):
+        return f"{origin!r} and {destination!r} resolve to the same stop."
+
+    now = datetime.now(PARIS)
+    try:
+        day = date.fromisoformat(service_date) if service_date else _current_service_day(now)
+    except ValueError:
+        return f"Invalid date {service_date!r}. Use the YYYY-MM-DD format."
+
+    if departure_time:
+        after = _parse_clock(departure_time)
+        if after is None:
+            return f"Invalid time {departure_time!r}. Use the HH:MM format."
+    elif day == _current_service_day(now):
+        after = _seconds_into_service_day(day, now)
+    else:
+        # Any other date without a time is searched from its first departure:
+        # "now" would fall before or after that whole day.
+        after = 0
+    after_text = gtfs_text(after)
+
+    engine = await get_engine()
+    itineraries = await asyncio.to_thread(
+        planner.plan_trips,
+        engine,
+        origin_group.ids,
+        destination_group.ids,
+        day,
+        after_text,
+        limit,
+    )
+    next_day: date | None = None
+    if not itineraries:
+        # Past the last run, "nothing" is a poor answer to someone standing at
+        # the stop: what they need next is the first journey of the following
+        # service day. One retry from its first departure, never a chain, so
+        # two unconnected stops still cost two searches and not a week's.
+        following = day + timedelta(days=1)
+        itineraries = await asyncio.to_thread(
+            planner.plan_trips,
+            engine,
+            origin_group.ids,
+            destination_group.ids,
+            following,
+            gtfs_text(0),
+            limit,
+        )
+        if itineraries:
+            next_day = following
+    return format_itineraries(
+        itineraries,
+        origin_group.name,
+        destination_group.name,
+        day.isoformat(),
+        after_text,
+        next_day=next_day.isoformat() if next_day else None,
+    )
+
+
+@mcp.tool(annotations=_annotations("Vehicle positions"))
 async def vehicle_positions(
     line: Annotated[str | None, Field(description="Restrict to one line, e.g. 'B'")] = None,
     near_stop: Annotated[
@@ -799,14 +1206,131 @@ async def vehicle_positions(
     return format_vehicles(vehicles)
 
 
-@mcp.tool
+async def _resolve_position(near: str) -> tuple[float, float] | str:
+    """Turn a stop or place name into coordinates, or an explanation why not.
+
+    Shared by :func:`bike_stations` and :func:`park_and_ride`, both of which
+    accept a `near` place name the same way `vehicle_positions` accepts
+    `near_stop`.
+
+    Parameters
+    ----------
+    near : str
+        A stop name or GTFS stop id, e.g. "Quinconces".
+
+    Returns
+    -------
+    tuple of (float, float) or str
+        ``(latitude, longitude)`` of the busiest platform with a known
+        position, or a one-line message to return as-is when nothing
+        resolves.
+    """
+    group = await _resolve_group(near)
+    if group is None:
+        return f"No stop matches {near!r}. Try find_stop to look it up."
+    anchor = next((s for s in group.stops if s.lat is not None and s.lon is not None), None)
+    if anchor is None:
+        return f"No stop with a known position matches {near!r}."
+    return anchor.lat, anchor.lon
+
+
+_BM_OPENDATA_DISABLED_MESSAGE = (
+    "This needs a Bordeaux Métropole open-data token. Set BM_API_TOKEN to enable it "
+    "(see README) — the server works normally without it, just without this tool."
+)
+
+
+@mcp.tool(annotations=_annotations("Bike stations"))
+async def bike_stations(
+    near: Annotated[
+        str | None, Field(description="Stop or place name to search around, e.g. 'Quinconces'")
+    ] = None,
+    latitude: Annotated[float | None, Field(description="Latitude to search around")] = None,
+    longitude: Annotated[float | None, Field(description="Longitude to search around")] = None,
+    radius_m: Annotated[int, Field(description="Search radius in metres", ge=50, le=5000)] = 500,
+    limit: Annotated[int, Field(description="Maximum results", ge=1, le=50)] = 10,
+) -> str:
+    """List V³ (VCub) self-service bike stations, with bikes and free docks.
+
+    Reports bikes ready to rent (classic and electric, when the station
+    reports the split) and free docks to return one. Bordeaux Métropole open
+    data, refreshed roughly every minute; needs BM_API_TOKEN.
+    """
+    settings = get_settings()
+    if not bm_opendata.is_enabled(settings):
+        return _BM_OPENDATA_DISABLED_MESSAGE
+
+    lat, lon = latitude, longitude
+    if near is not None:
+        resolved = await _resolve_position(near)
+        if isinstance(resolved, str):
+            return resolved
+        lat, lon = resolved
+
+    stations = await bm_opendata.bike_stations(settings, lat, lon, radius_m, limit)
+    return format_bike_stations(stations, near=near)
+
+
+@mcp.tool(annotations=_annotations("Park and ride"))
+async def park_and_ride(
+    near: Annotated[
+        str | None, Field(description="Stop or place name to search around, e.g. 'Quinconces'")
+    ] = None,
+    latitude: Annotated[float | None, Field(description="Latitude to search around")] = None,
+    longitude: Annotated[float | None, Field(description="Longitude to search around")] = None,
+    radius_m: Annotated[
+        int, Field(description="Search radius in metres", ge=50, le=20000)
+    ] = 2000,
+    limit: Annotated[int, Field(description="Maximum results", ge=1, le=50)] = 10,
+    include_paid_parking: Annotated[
+        bool,
+        Field(
+            description=(
+                "Include ordinary paid car parks, not just parc-relais (P+R). "
+                "Off by default: the underlying layer mixes both."
+            )
+        ),
+    ] = False,
+) -> str:
+    """List parc-relais (P+R) occupancy: free spaces, capacity and status.
+
+    P+R lots sit further from the centre than a typical stop, hence the wider
+    default radius. Set include_paid_parking to also see ordinary paid car
+    parks. Bordeaux Métropole open data, refreshed roughly every minute;
+    needs BM_API_TOKEN.
+    """
+    settings = get_settings()
+    if not bm_opendata.is_enabled(settings):
+        return _BM_OPENDATA_DISABLED_MESSAGE
+
+    lat, lon = latitude, longitude
+    if near is not None:
+        resolved = await _resolve_position(near)
+        if isinstance(resolved, str):
+            return resolved
+        lat, lon = resolved
+
+    parkings = await bm_opendata.park_and_ride(
+        settings, lat, lon, radius_m, limit, park_and_ride_only=not include_paid_parking
+    )
+    return format_park_and_ride(parkings, near=near)
+
+
+@mcp.tool(annotations=_annotations("Service alerts"))
 async def service_alerts(
     line: Annotated[str | None, Field(description="Restrict to one line, e.g. 'C'")] = None,
+    stop: Annotated[
+        str | None,
+        Field(description="Restrict to alerts affecting one stop, by name or GTFS stop id"),
+    ] = None,
 ) -> str:
     """List current disruptions on the network.
 
     TBM publishes disruptions per line, never per stop, so a quiet answer for
-    a line means that line is running normally.
+    a line means that line is running normally. Passing `stop` narrows this to
+    the lines serving that stop (resolved to its platform group, like every
+    other stop argument here), plus any alert that happens to name the stop
+    directly; combined with `line`, both filters must match.
     """
     settings = get_settings()
     route_names, _ = await _name_maps()
@@ -814,10 +1338,19 @@ async def service_alerts(
         alerts = await gtfs_rt.service_alerts(settings, line=line, route_names=route_names)
     except gtfs_rt.GtfsRtError as exc:
         return f"Alert feed unavailable: {exc}"
+
+    if stop:
+        group = await _resolve_group(stop)
+        if group is None:
+            return f"No stop matches {stop!r}. Try find_stop to look it up."
+        engine = await get_engine()
+        route_ids = await asyncio.to_thread(gtfs_static.routes_serving_stops, engine, group.ids)
+        alerts = _filter_alerts_by_stop(alerts, group, route_ids)
+
     return format_alerts(alerts)
 
 
-@mcp.tool
+@mcp.tool(annotations=_annotations("Feed status"))
 async def feed_status() -> str:
     """Report how fresh every data source is, and the state of the local cache.
 
@@ -938,13 +1471,28 @@ def main(argv: Sequence[str] | None = None) -> None:
         Arguments to parse, excluding the program name. ``None`` reads
         ``sys.argv[1:]``.
     """
-    args = parse_args(argv, get_settings())
+    settings = get_settings()
+    args = parse_args(argv, settings)
     logger.info("starting infotbm MCP server (transport=%s)", args.transport)
     if args.transport == "http":
         # stdout must stay untouched even here: logs already go to stderr via
         # setup_logging(), and the http transport itself speaks only over the
         # network, never over stdio.
-        mcp.run(transport="http", host=args.host, port=args.port)
+        run_kwargs: dict = {"transport": "http", "host": args.host, "port": args.port}
+        middleware = _http_middleware(settings)
+        if middleware is not None:
+            run_kwargs["middleware"] = middleware
+        elif not _is_loopback(args.host):
+            # No credential and reachable from outside this machine: every MCP
+            # tool (including the ones that hit live upstream feeds) would be
+            # open to anyone who can route to this host and port.
+            logger.warning(
+                "HTTP transport binds %s:%s with no INFOTBM_HTTP_TOKEN set; "
+                "the MCP endpoint is unauthenticated and reachable beyond this machine",
+                args.host,
+                args.port,
+            )
+        mcp.run(**run_kwargs)
     else:
         mcp.run()
 

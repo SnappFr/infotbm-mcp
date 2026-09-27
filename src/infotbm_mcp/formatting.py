@@ -13,9 +13,12 @@ from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 from .models import (
+    BikeStation,
     Departure,
     FeedStatus,
+    Itinerary,
     Line,
+    ParkingLot,
     ScheduledDeparture,
     ServiceAlert,
     Stop,
@@ -210,6 +213,32 @@ def format_departures(
     return f"{header}\n\n{body}"
 
 
+def format_alert_summary(alerts: list[ServiceAlert]) -> str:
+    """Render a compact "Alerts" section, meant to trail a departure board.
+
+    Parameters
+    ----------
+    alerts : list of ServiceAlert
+        Alerts already filtered to the stop being displayed.
+
+    Returns
+    -------
+    str
+        Empty when there are none, so a caller can always append the result
+        without an extra check. Otherwise a header and one terse line per
+        alert (title plus effect), deliberately shorter than
+        :func:`format_alerts`: a passenger reading a departure board wants to
+        know something is disrupted, not the full French bulletin.
+    """
+    if not alerts:
+        return ""
+    lines = []
+    for alert in alerts:
+        effect = f" ({alert.effect.lower().replace('_', ' ')})" if alert.effect else ""
+        lines.append(f"  - {alert.header}{effect}")
+    return "\n\nAlerts:\n" + "\n".join(lines)
+
+
 def format_stops(stops: list[Stop], query: str | None = None) -> str:
     """Render stop search results.
 
@@ -385,6 +414,100 @@ def _gtfs_clock(gtfs_time: str) -> str:
     return f"{hour - 24:02d}:{minutes} (next day)"
 
 
+def _duration(seconds: int) -> str:
+    """Write a duration the way a passenger reads it.
+
+    Parameters
+    ----------
+    seconds : int
+        Length of time; sub-minute remainders are dropped.
+
+    Returns
+    -------
+    str
+        ``"25 min"`` or ``"1 h 05"``.
+    """
+    minutes = max(seconds, 0) // 60
+    if minutes < 60:
+        return f"{minutes} min"
+    return f"{minutes // 60} h {minutes % 60:02d}"
+
+
+def format_itineraries(
+    itineraries: list[Itinerary],
+    origin_name: str,
+    destination_name: str,
+    service_date: str,
+    after: str,
+    next_day: str | None = None,
+) -> str:
+    """Render planned journeys between two stops.
+
+    Parameters
+    ----------
+    itineraries : list of Itinerary
+        Journeys, best first.
+    origin_name, destination_name : str
+        Names of the two stops, shown in the heading.
+    service_date : str
+        Service date, ISO formatted.
+    after : str
+        Earliest departure searched, as a GTFS time.
+    next_day : str, optional
+        ISO date of the following service day when `itineraries` come from
+        it because nothing was left on `service_date` after `after`. Their
+        times are then relative to that day.
+
+    Returns
+    -------
+    str
+        One numbered block per journey: departure and arrival, total
+        duration and number of changes on the first line, then one line per
+        ride and one per change. Times past 24:00 read as "(next day)".
+    """
+    header = (
+        f"{origin_name} -> {destination_name} - {service_date}, "
+        f"leaving from {_gtfs_clock(after)}"
+    )
+    if not itineraries:
+        return (
+            f"{header}\n\nNo direct trip or single-change trip found in the timetable. "
+            "Service may have ended for the day; try a later date or another stop."
+        )
+
+    blocks = [header]
+    if next_day:
+        blocks.append(
+            f"No service left on {service_date} after that; "
+            f"first journeys of the {next_day} service day instead."
+        )
+    blocks.append("Scheduled times only, from the printed timetable.")
+    for number, trip in enumerate(itineraries, start=1):
+        changes = trip.transfers
+        shape = "direct" if changes == 0 else f"{changes} change" + ("s" if changes > 1 else "")
+        rows = [
+            f"\n{number}. {_gtfs_clock(trip.departure_time)} -> "
+            f"{_gtfs_clock(trip.arrival_time)} ({_duration(trip.duration_seconds)}, {shape})"
+        ]
+        waits = trip.transfer_waits
+        for index, leg in enumerate(trip.legs):
+            rows.append(
+                f"   {line_label(leg.mode, leg.line_name)} towards {leg.destination or '?'}: "
+                f"{leg.board_stop_name} {_gtfs_clock(leg.departure_time)} -> "
+                f"{leg.alight_stop_name} {_gtfs_clock(leg.arrival_time)}"
+            )
+            if index < len(waits):
+                # A change between two platforms of one station names both,
+                # since the passenger has to find the second one.
+                following = trip.legs[index + 1].board_stop_name
+                where = leg.alight_stop_name
+                if following != where:
+                    where += f", walk to {following}"
+                rows.append(f"   change at {where}, {_duration(waits[index])} wait")
+        blocks.append("\n".join(rows))
+    return "\n".join(blocks)
+
+
 def format_vehicles(vehicles: list[VehiclePosition], now: datetime | None = None) -> str:
     """Render live vehicle positions.
 
@@ -454,6 +577,85 @@ def format_alerts(alerts: list[ServiceAlert]) -> str:
             block.append(f"  {alert.url}")
         blocks.append("\n".join(block))
     return "\n".join(blocks)
+
+
+def format_bike_stations(stations: list[BikeStation], near: str | None = None) -> str:
+    """Render V³ (VCub) bike station availability.
+
+    Parameters
+    ----------
+    stations : list of BikeStation
+        Stations to display, already filtered and sorted by the caller.
+    near : str, optional
+        Place name the search was centred on, echoed in the heading.
+
+    Returns
+    -------
+    str
+        One line per station: bikes available (split classic/electric when
+        known), free docks, and distance when the search was by position.
+    """
+    where = f" near {near!r}" if near else ""
+    if not stations:
+        return f"No bike station found{where}."
+
+    header = f"{len(stations)} bike station(s){where}"
+    rows = []
+    for station in stations:
+        bits = [f"  {station.name}: {station.bikes_available} bike(s)"]
+        has_split = (
+            station.classic_bikes_available is not None
+            or station.electric_bikes_available is not None
+        )
+        if has_split:
+            bits.append(
+                f"({station.classic_bikes_available or 0} classic, "
+                f"{station.electric_bikes_available or 0} electric)"
+            )
+        bits.append(f"- {station.docks_available} free dock(s)")
+        if station.status and station.status != "CONNECTEE":
+            bits.append(f"[{station.status.lower()}]")
+        if station.distance_m is not None:
+            bits.append(f"- {round(station.distance_m)} m away")
+        rows.append(" ".join(bits))
+    return f"{header}\n\n" + "\n".join(rows)
+
+
+def format_park_and_ride(parkings: list[ParkingLot], near: str | None = None) -> str:
+    """Render car park occupancy, parc-relais (P+R) or ordinary paid parking.
+
+    Parameters
+    ----------
+    parkings : list of ParkingLot
+        Parkings to display, already filtered and sorted by the caller.
+    near : str, optional
+        Place name the search was centred on, echoed in the heading.
+
+    Returns
+    -------
+    str
+        One line per parking: free spaces out of capacity, status, and
+        distance when the search was by position.
+    """
+    where = f" near {near!r}" if near else ""
+    if not parkings:
+        return f"No parking found{where}."
+
+    header = f"{len(parkings)} parking(s){where}"
+    rows = []
+    for parking in parkings:
+        kind = "P+R" if parking.is_park_and_ride else "parking"
+        bits = [f"  {parking.name} ({kind})"]
+        if parking.free_spaces is not None and parking.capacity is not None:
+            bits.append(f"- {parking.free_spaces}/{parking.capacity} free")
+        elif parking.free_spaces is not None:
+            bits.append(f"- {parking.free_spaces} free")
+        if parking.status:
+            bits.append(f"[{parking.status.lower()}]")
+        if parking.distance_m is not None:
+            bits.append(f"- {round(parking.distance_m)} m away")
+        rows.append(" ".join(bits))
+    return f"{header}\n\n" + "\n".join(rows)
 
 
 def format_feed_status(status: FeedStatus) -> str:

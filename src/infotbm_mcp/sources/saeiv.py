@@ -24,19 +24,21 @@ for what "convincing" means and where it breaks down.
 from __future__ import annotations
 
 import functools
-import json
 import logging
 import re
 import unicodedata
 from collections import defaultdict
-from math import atan2, cos, radians, sin, sqrt
 from typing import Any
 
 import httpx
 
 from infotbm_mcp.cache import TTLCache, get_shared_client
-from infotbm_mcp.config import SAEIV_BASE, Settings
+from infotbm_mcp.config import Settings
+from infotbm_mcp.geo import haversine_m as _haversine_m
 from infotbm_mcp.models import VehiclePosition
+
+from ._xtradata import fetch_layer as _fetch_layer
+from ._xtradata import is_enabled
 
 logger = logging.getLogger("infotbm_mcp.sources.saeiv")
 
@@ -65,22 +67,9 @@ class _EmptyLinesLayer(Exception):
     """Internal signal that SV_LIGNE_A came back empty and must not be cached."""
 
 
-def is_enabled(settings: Settings) -> bool:
-    """Report whether SAEIV enrichment can run at all.
-
-    Parameters
-    ----------
-    settings : Settings
-        Runtime configuration.
-
-    Returns
-    -------
-    bool
-        True when a Bordeaux Métropole XtraData token (``BM_API_TOKEN``) is
-        configured. Every public function in this module treats a False
-        result as "do nothing", since the token is optional by design.
-    """
-    return settings.saeiv_token is not None
+# is_enabled is common to every XtraData layer (the same BM_API_TOKEN gates
+# all of them), so it lives in the shared helper module and is re-exported
+# here under its established name for this module's own callers and tests.
 
 
 def _normalize_line_name(name: str) -> str:
@@ -172,118 +161,6 @@ def _libelle_matches_short_name(libelle: str, short_name: str) -> bool:
     if pattern is None:
         return False
     return pattern.search(norm_libelle) is not None
-
-
-def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    """Compute the great-circle distance between two WGS84 points.
-
-    Parameters
-    ----------
-    lat1, lon1 : float
-        Latitude and longitude of the first point, in degrees.
-    lat2, lon2 : float
-        Latitude and longitude of the second point, in degrees.
-
-    Returns
-    -------
-    float
-        Distance between the two points, in metres.
-    """
-    earth_radius_m = 6_371_000.0
-    phi1, phi2 = radians(lat1), radians(lat2)
-    delta_phi = radians(lat2 - lat1)
-    delta_lambda = radians(lon2 - lon1)
-    a = sin(delta_phi / 2) ** 2 + cos(phi1) * cos(phi2) * sin(delta_lambda / 2) ** 2
-    return 2 * earth_radius_m * atan2(sqrt(a), sqrt(1 - a))
-
-
-async def _fetch_layer(
-    settings: Settings,
-    client: httpx.AsyncClient,
-    layer: str,
-    *,
-    filter_: dict[str, Any] | None = None,
-) -> list[dict[str, Any]]:
-    """Fetch and validate one XtraData GeoJSON layer.
-
-    Centralises the query parameters, the invalid-key detection and the
-    error handling shared by every layer, so callers only ever deal with a
-    plain list of feature properties (never an exception, never a raw
-    GeoJSON envelope).
-
-    Parameters
-    ----------
-    settings : Settings
-        Runtime configuration. Callers must have already checked
-        :func:`is_enabled`; ``settings.saeiv_token`` is sent as-is.
-    client : httpx.AsyncClient
-        Shared HTTP client for the batch of calls this function is part of.
-    layer : str
-        XtraData layer name, for example ``"SV_VEHIC_P"``.
-    filter_ : dict, optional
-        XtraData filter object. It is JSON-encoded into the ``filter`` query
-        parameter as the API expects — this is a small ad hoc JSON dialect,
-        not CQL.
-
-    Returns
-    -------
-    list of dict
-        One dict per feature, merging its ``properties`` with ``lat``/``lon``
-        keys taken from the geometry when it is a ``Point``. Empty on any
-        error: a bad key, a network failure, a non-2xx status, or a
-        malformed body.
-    """
-    params: dict[str, Any] = {"key": settings.saeiv_token, "crs": "epsg:4326"}
-    if filter_ is not None:
-        params["filter"] = json.dumps(filter_, separators=(",", ":"))
-
-    try:
-        response = await client.get(
-            f"{SAEIV_BASE}/{layer}", params=params, timeout=settings.http_timeout
-        )
-    except httpx.HTTPError as exc:
-        logger.warning("SAEIV request to %s failed: %s", layer, exc)
-        return []
-
-    try:
-        data = response.json()
-    except ValueError:
-        logger.warning(
-            "SAEIV request to %s returned a non-JSON body (HTTP %d)",
-            layer,
-            response.status_code,
-        )
-        return []
-
-    # The documented trap is an invalid key answering HTTP 200 with a JSON
-    # error body instead of a FeatureCollection. Live testing on 2026-09-18
-    # actually observed HTTP 403 with the same body for an invalid key, and
-    # HTTP 400 for a missing one — so the error body is checked regardless of
-    # status code, which covers both the documented and the observed shape.
-    if isinstance(data, dict) and "error" in data:
-        logger.warning(
-            "SAEIV rejected the request to %s (HTTP %d): %s",
-            layer,
-            response.status_code,
-            data["error"],
-        )
-        return []
-
-    if response.status_code >= 400:
-        logger.warning("SAEIV request to %s failed with HTTP %d", layer, response.status_code)
-        return []
-
-    features = data.get("features", []) if isinstance(data, dict) else []
-    rows: list[dict[str, Any]] = []
-    for feature in features:
-        row = dict(feature.get("properties", {}))
-        geometry = feature.get("geometry") or {}
-        if geometry.get("type") == "Point":
-            coordinates = geometry.get("coordinates") or []
-            if len(coordinates) >= 2:
-                row["lon"], row["lat"] = coordinates[0], coordinates[1]
-        rows.append(row)
-    return rows
 
 
 async def _lines_layer(settings: Settings, client: httpx.AsyncClient) -> list[dict[str, Any]]:

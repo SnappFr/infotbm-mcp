@@ -13,7 +13,9 @@ uv run pytest -m db -q                     # cross-backend tests (see below)
 uv run ruff check .                        # lint (E,F,I,UP,B,D: docstrings enforced)
 uv run infotbm-mcp                         # run the server over stdio
 uv run infotbm-mcp --transport http        # or over HTTP (also --host, --port,
-                                            # INFOTBM_TRANSPORT/_HOST/_PORT)
+                                            # INFOTBM_TRANSPORT/_HOST/_PORT,
+                                            # INFOTBM_HTTP_TOKEN)
+docker build -t infotbm-mcp .               # container image (see Dockerfile)
 ```
 
 The whole suite is offline: `tests/conftest.py` builds a synthetic mini-GTFS
@@ -119,6 +121,10 @@ server.py  →  resolve.py, sources/*  →  db/schema.py, db/search.py
             formatting.py (leaf, server.py only)
 ```
 
+- `geo.py` is a leaf module like `models.py`: plain WGS84 math (currently just
+  `haversine_m`) with no upstream or database dependency, shared by any source
+  that needs a distance (`saeiv.py`'s vehicle matching, `bm_opendata.py`'s
+  "near a position" filtering).
 - `db/__init__.py` deliberately re-exports nothing, so importing the package
   never pulls in `httpx` or opens a connection. Import submodules explicitly.
 - `sources/gtfs_static.py` only reads schema tables and returns `models.py`
@@ -211,6 +217,37 @@ strategy must keep both halves of that contract.
 `stops.name_normalized` is computed once at import time via `normalize_name()`,
 so no query path normalizes on the fly.
 
+### HTTP transport: auth, health, and the container image
+
+`INFOTBM_HTTP_TOKEN` (`Settings.http_token`) gates the http transport, not
+stdio. It is enforced by `_BearerAuthMiddleware`
+([server.py](src/infotbm_mcp/server.py)), a small ASGI middleware rather than
+a `fastmcp.server.auth.TokenVerifier`: the latter's protected-resource
+metadata is OAuth-issuer machinery this server has no use for with one static
+token. `main()` builds it via `_http_middleware(settings)` and only passes
+`middleware=` to `mcp.run()` when a token is set, so the existing
+no-auth-configured path (and its tests) is untouched. `GET /health`
+(`@mcp.custom_route`) is deliberately outside that middleware's reach and
+never calls `get_engine()`: a liveness probe must answer even mid-import or
+during an upstream outage. `main()` also logs a warning, not an error, when
+`--host`/`INFOTBM_HOST` is non-loopback with no token set — the server still
+starts, since refusing to start would be a bigger surprise than an
+unauthenticated port on a network the operator presumably controls.
+
+The `Dockerfile` runs this http transport by default
+(`INFOTBM_TRANSPORT=http`, `INFOTBM_HOST=0.0.0.0`) with `INFOTBM_CACHE_DIR`
+pointed at `/data`, meant to be a volume. Its multi-stage build hits one
+GTFS-unrelated trap: `uv sync --no-install-project` still needs `README.md`
+present, because `pyproject.toml`'s `readme = "README.md"` is read while
+hatchling builds project *metadata*, before any project files are installed;
+the dependencies-only layer therefore bind-mounts `README.md` alongside
+`uv.lock`/`pyproject.toml`, not just the latter two as a dependency-only
+layer usually would. The image version comes from `hatch-vcs`
+(`SETUPTOOLS_SCM_PRETEND_VERSION`, settable via `--build-arg VERSION=...`);
+with neither a build arg nor a resolvable git tag in the build context,
+`pyproject.toml`'s `fallback_version = "0.0.0"` is what keeps a plain
+`docker build .` from failing outright.
+
 ### Stop resolution: platform groups
 
 SIRI-Lite answers per platform only, never for a parent station, so querying one
@@ -236,6 +273,34 @@ on a raw `stop_id` or a sequence of them (`timetable()` itself now accepts one
 `stop_id` or a `Sequence[str]`, so a whole `StopGroup` is queried in one call
 instead of once per platform). Do not conflate this with `stop_group()`'s
 name resolution above.
+
+### Trip planning
+
+`sources/planner.py` backs `plan_trip`: direct journeys and journeys with one
+change, from the static timetable only, never a full RAPTOR. It stays bounded
+by construction: it anchors a `SEARCH_WINDOW_S` (2 h) window on the first
+origin departure at or after the requested time (not on the time itself, so a
+search from 00:00 or across a service gap still finds the first vehicles),
+reads only the trips calling at an origin platform in that window and at a
+destination platform up to one window later, then loads those trips' calls in
+one query. Transfer stops are wherever the two sets of trips meet, keyed on
+`parent_station or stop_id` so two platforms of one station count as one
+place; `MIN_TRANSFER_S` (2 min) stands in for the `transfers.txt` the feed
+lacks. A second leg on the first leg's route is never offered. Results are
+sorted by arrival (direct first on a tie, then later departure) and a
+candidate is dropped when a kept one leaves no earlier with no more changes.
+Times are compared as seconds via `models.gtfs_seconds()`/`gtfs_text()`,
+never as `time` objects, for the same past-24:00 reason as below.
+
+`server.plan_trip` converts "now" to seconds into the service day through
+`_gtfs_instant()` (so 00:30 becomes 24:30 on yesterday's service date), and
+reads a caller's time before `_SERVICE_DAY_ROLLOVER_HOUR` as the night after
+the service date ("01:00" is `25:00:00`), consistent with the rollover rule.
+When that search comes back empty, it retries exactly once on the following
+service day from `00:00:00` (anchored on its first departure, as above) and
+`format_itineraries(next_day=...)` says so in the output; one retry and never
+a chain, so two unconnected stops cost two searches, not a scan of the whole
+calendar.
 
 ## Traps
 
@@ -284,6 +349,19 @@ name resolution above.
   list, logged as a warning. `feed_status` wraps everything in a bare
   `except Exception` on purpose: it must report health even when the thing it
   reports on is broken.
+- **Alerts are line-scoped in practice, stop-scoped filtering is layered on
+  top.** `informed_entity` on the live TBM feed always carries a `route_id`,
+  never a `stop_id` (see `sources/gtfs_rt.py`'s module docstring), but the
+  GTFS-RT spec allows a `stop_id` too, so `ServiceAlert.stop_ids` still
+  records one when present. `service_alerts(stop=...)` and the "Alerts"
+  section `next_departures` appends both resolve the stop through
+  `_resolve_group` and widen the match to `gtfs_static.routes_serving_stops`,
+  since that route check is what actually filters real alerts.
+  `server._stop_alerts` is the one place this is swallowed into an empty
+  list on any failure (feed outage or GTFS cache unreachable): an alerts
+  outage must never break the departure board it decorates, unlike
+  `service_alerts` called directly, which still reports a feed outage
+  explicitly.
 - **SAEIV matching is heuristic and optional.** It joins to GTFS lines by fuzzy
   label matching plus a 500 m proximity match, and is documented to fail
   honestly (no match) rather than mismatch. Gated on `BM_API_TOKEN`; everything
@@ -292,6 +370,20 @@ name resolution above.
   into `[]`, and caching that would silently disable line labels and
   enrichment for the full TTL after one timeout, so an empty layer is
   returned without being stored and the next call retries.
+- **`bm_opendata.py` (bike stations, park-and-ride) shares its XtraData
+  plumbing with `saeiv.py` via `sources/_xtradata.py`** (`fetch_layer`,
+  `is_enabled`), gated on the same `BM_API_TOKEN`. Its two layers,
+  `CI_VCUB_P` (VCub bikes) and `ST_PARK_P` (parkings/P+R), were verified live
+  against Bordeaux Métropole's public opendatasoft mirror
+  (`opendata.bordeaux-metropole.fr`, no key needed) rather than against the
+  key-gated XtraData endpoint itself, since this project has no token to test
+  with; field names (`nbclassiq`, `nbelec`, `nbplaces`, `np_total`, `libres`,
+  `ta_type`, ...) come from that live check, not from documentation alone.
+  `ST_PARK_P` mixes ordinary paid car parks with parc-relais in one layer;
+  `park_and_ride()` filters to P+R via `ta_type`/`np_pr` since there is no
+  dedicated boolean. A 60 s `TTLCache` entry, separate from SAEIV's, bounds
+  the request rate; like `saeiv.py`, every failure degrades to `[]`, logged
+  as a warning, never raised.
 - **The shared HTTP client is one per event loop, and the timeout is per
   request.** `cache.get_shared_client()` hands every source module one
   `httpx.AsyncClient`, keyed on the running loop (so pytest-asyncio's

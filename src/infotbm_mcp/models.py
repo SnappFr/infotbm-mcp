@@ -113,6 +113,131 @@ class ScheduledDeparture(BaseModel):
     trip_id: str
 
 
+def gtfs_seconds(gtfs_time: str) -> int:
+    """Count the seconds a GTFS time lies after the start of its service day.
+
+    Parameters
+    ----------
+    gtfs_time : str
+        ``HH:MM:SS`` as written in the feed, hours possibly 24 or more.
+
+    Returns
+    -------
+    int
+        Seconds since the service day's origin, so ``"24:08:51"`` is 87 331.
+        Arithmetic (a transfer margin, a ride duration) needs a number, and a
+        count of seconds keeps night runs past 24:00 in order where a
+        ``datetime.time`` could not even represent them.
+    """
+    hours, minutes, seconds = (int(part) for part in gtfs_time.split(":"))
+    return hours * 3600 + minutes * 60 + seconds
+
+
+def gtfs_text(seconds: int) -> str:
+    """Write seconds since the service day origin back as a GTFS time.
+
+    Parameters
+    ----------
+    seconds : int
+        Seconds, possibly beyond 24 h.
+
+    Returns
+    -------
+    str
+        Zero-padded ``HH:MM:SS``, the inverse of :func:`gtfs_seconds`. The
+        padding is what makes it compare correctly as text against
+        ``stop_times.departure_time`` even past ``24:00:00``.
+    """
+    return f"{seconds // 3600:02d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
+
+
+class TripLeg(BaseModel):
+    """One ride on one vehicle, from boarding to alighting, from the timetable."""
+
+    line_name: str
+    line_id: str
+    mode: TransportMode = TransportMode.UNKNOWN
+    destination: str | None = Field(
+        default=None, description="Headsign, or the trip's last stop when it has none"
+    )
+    trip_id: str
+    board_stop_id: str
+    board_stop_name: str
+    departure_time: str = Field(description="GTFS departure time at the boarding stop")
+    alight_stop_id: str
+    alight_stop_name: str
+    arrival_time: str = Field(description="GTFS arrival time at the alighting stop")
+
+
+class Itinerary(BaseModel):
+    """A concrete journey between two stops: one leg, or two with a transfer.
+
+    Times stay GTFS strings (possibly past 24:00) on the legs; the properties
+    below derive what a passenger compares, in seconds, from those strings.
+    """
+
+    service_date: str = Field(description="Service date in ISO format, YYYY-MM-DD")
+    legs: list[TripLeg]
+
+    @property
+    def departure_time(self) -> str:
+        """Return the GTFS time the first vehicle leaves.
+
+        Returns
+        -------
+        str
+            Departure time of the first leg.
+        """
+        return self.legs[0].departure_time
+
+    @property
+    def arrival_time(self) -> str:
+        """Return the GTFS time the last vehicle arrives.
+
+        Returns
+        -------
+        str
+            Arrival time of the last leg.
+        """
+        return self.legs[-1].arrival_time
+
+    @property
+    def transfers(self) -> int:
+        """Return how many times the passenger changes vehicle.
+
+        Returns
+        -------
+        int
+            Zero for a direct trip.
+        """
+        return len(self.legs) - 1
+
+    @property
+    def duration_seconds(self) -> int:
+        """Return the door-to-door time from first boarding to last alighting.
+
+        Returns
+        -------
+        int
+            Seconds, waits at the transfer included.
+        """
+        return gtfs_seconds(self.arrival_time) - gtfs_seconds(self.departure_time)
+
+    @property
+    def transfer_waits(self) -> list[int]:
+        """Return the wait at each transfer, in order.
+
+        Returns
+        -------
+        list of int
+            Seconds between alighting one leg and boarding the next.
+        """
+        return [
+            gtfs_seconds(after.departure_time) - gtfs_seconds(before.arrival_time)
+            for before, after in zip(self.legs, self.legs[1:], strict=False)
+        ]
+
+
 class VehiclePosition(BaseModel):
     """Live position of a vehicle in service."""
 
@@ -143,8 +268,12 @@ class VehiclePosition(BaseModel):
 class ServiceAlert(BaseModel):
     """A disruption published on the network.
 
-    The TBM feed scopes alerts to lines only: no alert carries a stop, so there
-    is intentionally no stop field here.
+    Every alert observed live on the TBM feed scopes to lines only, but the
+    GTFS-RT specification also allows an ``informed_entity`` to name a stop
+    directly, so :attr:`stop_ids` is kept (usually empty) rather than assumed
+    unused. ``service_alerts(stop=...)`` and the ``next_departures`` alerts
+    section both widen a stop filter to the lines serving that stop, since
+    that is how disruptions are scoped in practice.
     """
 
     id: str
@@ -154,9 +283,66 @@ class ServiceAlert(BaseModel):
     cause: str | None = None
     line_ids: list[str] = Field(default_factory=list)
     line_names: list[str] = Field(default_factory=list)
+    stop_ids: list[str] = Field(
+        default_factory=list,
+        description="GTFS stop_id values named directly by informed_entity, usually empty",
+    )
     starts_at: datetime | None = None
     ends_at: datetime | None = None
     url: str | None = None
+
+
+class BikeStation(BaseModel):
+    """A V³ (VCub) self-service bike station.
+
+    Sourced from Bordeaux Métropole's open data (``CI_VCUB_P`` XtraData
+    layer), gated on ``BM_API_TOKEN`` like the SAEIV enrichment.
+    """
+
+    id: str = Field(description="XtraData station identifier (gid)")
+    name: str
+    lat: float
+    lon: float
+    bikes_available: int = Field(description="Total bikes ready to rent, classic and electric")
+    classic_bikes_available: int | None = Field(
+        default=None, description="Classic bikes ready to rent, when the station reports the split"
+    )
+    electric_bikes_available: int | None = Field(
+        default=None, description="Electric bikes ready to rent, when the station reports the split"
+    )
+    docks_available: int = Field(description="Free docks available to return a bike")
+    status: str | None = Field(
+        default=None, description="XtraData 'etat', for example 'CONNECTEE' when reporting live"
+    )
+    distance_m: float | None = Field(
+        default=None, description="Distance from the searched point, when searching by position"
+    )
+
+
+class ParkingLot(BaseModel):
+    """A car park tracked by Bordeaux Métropole, park-and-ride or not.
+
+    Sourced from the ``ST_PARK_P`` XtraData layer, which mixes ordinary paid
+    car parks with the network's parc-relais (P+R); :attr:`is_park_and_ride`
+    tells the two apart.
+    """
+
+    id: str = Field(description="XtraData parking identifier (gid)")
+    name: str
+    lat: float
+    lon: float
+    capacity: int | None = Field(default=None, description="Total number of spaces")
+    free_spaces: int | None = Field(default=None, description="Spaces currently free")
+    is_park_and_ride: bool = Field(
+        default=False,
+        description="True for a parc-relais (P+R), as opposed to an ordinary paid car park",
+    )
+    status: str | None = Field(
+        default=None, description="XtraData 'etat', for example 'LIBRE' or 'COMPLET'"
+    )
+    distance_m: float | None = Field(
+        default=None, description="Distance from the searched point, when searching by position"
+    )
 
 
 class FeedHealth(BaseModel):

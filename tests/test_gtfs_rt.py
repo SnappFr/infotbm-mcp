@@ -238,6 +238,32 @@ class TestServiceAlerts:
         with pytest.raises(gtfs_rt.GtfsRtError):
             await gtfs_rt.service_alerts(settings)
 
+    async def test_records_a_stop_id_when_informed_entity_carries_one(
+        self, respx_mock, settings
+    ) -> None:
+        """The GTFS-RT spec allows a stop-scoped informed_entity; it must survive parsing.
+
+        Built inline rather than as a recorded fixture: the live feed never
+        actually carries a stop_id (see the module docstring), so there is
+        nothing to record, but the parser must still not drop the field.
+        """
+        message = gtfs_realtime_pb2.FeedMessage()
+        message.header.gtfs_realtime_version = "2.0"
+        entity = message.entity.add()
+        entity.id = "stop-scoped"
+        entity.alert.header_text.translation.add(text="Arrêt fermé", language="fr")
+        informed = entity.alert.informed_entity.add()
+        informed.stop_id = "PLAT_A"
+
+        respx_mock.get(ALERTS_URL).mock(
+            return_value=httpx.Response(200, content=message.SerializeToString())
+        )
+
+        alerts = await gtfs_rt.service_alerts(settings, active_only=False)
+
+        assert alerts[0].stop_ids == ["PLAT_A"]
+        assert alerts[0].line_ids == []
+
 
 class TestFeedHealth:
     """feed_status relies on this to never raise, even for a broken feed."""

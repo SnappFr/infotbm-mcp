@@ -15,17 +15,22 @@ from infotbm_mcp.formatting import (
     _delay_note,
     _gtfs_clock,
     _relative,
+    format_alert_summary,
     format_alerts,
+    format_bike_stations,
     format_departures,
     format_lines,
+    format_park_and_ride,
     format_stops,
     format_timetable,
     format_vehicles,
     line_label,
 )
 from infotbm_mcp.models import (
+    BikeStation,
     Departure,
     Line,
+    ParkingLot,
     ScheduledDeparture,
     ServiceAlert,
     Stop,
@@ -277,6 +282,84 @@ def test_format_vehicles_empty_explains_scope() -> None:
     assert "in service" in format_vehicles([], now=NOW)
 
 
+class TestFormatBikeStations:
+    """Rendering VCub bike station availability."""
+
+    def test_renders_the_classic_electric_split_and_docks(self) -> None:
+        """Both bike counts and the dock count show up on one line."""
+        stations = [
+            BikeStation(
+                id="1",
+                name="Meriadeck",
+                lat=44.838,
+                lon=-0.584,
+                bikes_available=3,
+                classic_bikes_available=3,
+                electric_bikes_available=0,
+                docks_available=39,
+                status="CONNECTEE",
+            )
+        ]
+        out = format_bike_stations(stations)
+        assert "Meriadeck" in out
+        assert "3 bike(s)" in out
+        assert "3 classic" in out
+        assert "0 electric" in out
+        assert "39 free dock(s)" in out
+        # A nominal, connected status is not worth calling out.
+        assert "connectee" not in out.lower()
+
+    def test_reports_distance_when_searching_by_position(self) -> None:
+        """A station found by position shows how far it is."""
+        stations = [
+            BikeStation(
+                id="1", name="Meriadeck", lat=44.838, lon=-0.584,
+                bikes_available=3, docks_available=39, distance_m=123.4,
+            )
+        ]
+        assert "123 m away" in format_bike_stations(stations, near="Quinconces")
+
+    def test_empty_result_names_the_search(self) -> None:
+        """An empty result still says what was searched for."""
+        assert "'Quinconces'" in format_bike_stations([], near="Quinconces")
+        assert "No bike station found" in format_bike_stations([])
+
+
+class TestFormatParkAndRide:
+    """Rendering car park occupancy, park-and-ride or ordinary paid parking."""
+
+    def test_renders_free_spaces_capacity_and_kind(self) -> None:
+        """A P+R line shows free/capacity and is labelled as P+R."""
+        parkings = [
+            ParkingLot(
+                id="623", name="Parc Relais Cantinolle", lat=44.89, lon=-0.67,
+                capacity=620, free_spaces=601, is_park_and_ride=True, status="LIBRE",
+            )
+        ]
+        out = format_park_and_ride(parkings)
+        assert "Parc Relais Cantinolle" in out
+        assert "(P+R)" in out
+        assert "601/620 free" in out
+        assert "[libre]" in out
+
+    def test_ordinary_parking_is_labelled_as_such(self) -> None:
+        """A non-P+R lot is labelled 'parking', not 'P+R'."""
+        parkings = [
+            ParkingLot(
+                id="247", name="Meunier - Saint Jean", lat=44.83, lon=-0.56,
+                capacity=330, free_spaces=0, is_park_and_ride=False, status="COMPLET",
+            )
+        ]
+        out = format_park_and_ride(parkings)
+        assert "(parking)" in out
+        assert "(P+R)" not in out
+
+    def test_empty_result_names_the_search(self) -> None:
+        """An empty result still says what was searched for."""
+        assert "'Quinconces'" in format_park_and_ride([], near="Quinconces")
+        assert "No parking found" in format_park_and_ride([])
+
+
 class TestFormatAlerts:
     """Alerts are line-scoped in this network, and published in French."""
 
@@ -300,3 +383,22 @@ class TestFormatAlerts:
     def test_no_alert_is_stated_plainly(self) -> None:
         """Silence must be reported as 'no disruption', not as an empty string."""
         assert "No disruption" in format_alerts([])
+
+
+class TestFormatAlertSummary:
+    """The compact section next_departures appends after its board."""
+
+    def test_empty_list_renders_as_nothing(self) -> None:
+        """No alert must add nothing to append to a departure board."""
+        assert format_alert_summary([]) == ""
+
+    def test_renders_one_terse_line_per_alert(self) -> None:
+        """A header plus its effect, one line each, under an 'Alerts' heading."""
+        alerts = [
+            ServiceAlert(id="a1", header="Travaux ligne B", effect="DETOUR"),
+            ServiceAlert(id="a2", header="Retards ligne B"),
+        ]
+        out = format_alert_summary(alerts)
+        assert out.startswith("\n\nAlerts:")
+        assert "  - Travaux ligne B (detour)" in out
+        assert "  - Retards ligne B" in out

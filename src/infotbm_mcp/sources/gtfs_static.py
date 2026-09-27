@@ -657,6 +657,45 @@ def _stop_ids_in_scope_many(engine: Engine, stop_ids: Sequence[str]) -> list[str
     return list(dict.fromkeys(expanded))
 
 
+def routes_serving_stops(engine: Engine, stop_ids: Sequence[str]) -> set[str]:
+    """Return the route_ids of every line with a scheduled call at any of these stops.
+
+    Used to widen a stop-scoped alert filter to line-scoped alerts: the TBM
+    feed's disruptions are documented to always carry a ``route_id``, never a
+    ``stop_id`` (see :mod:`infotbm_mcp.sources.gtfs_rt`), so filtering
+    ``service_alerts`` on stop identity alone would show nothing for a stop
+    even when a line serving it is disrupted.
+
+    Parameters
+    ----------
+    engine : sqlalchemy.engine.Engine
+        Database holding the imported GTFS cache.
+    stop_ids : Sequence[str]
+        Platform stop_id values, already expanded from any parent station
+        (see :func:`_stop_ids_in_scope_many` or ``resolve.StopGroup.ids``).
+
+    Returns
+    -------
+    set[str]
+        Distinct route_id values serving any of `stop_ids`. Empty when none
+        of them has scheduled service on file.
+    """
+    if not stop_ids:
+        return set()
+    statement = (
+        sa.select(schema.trips.c.route_id)
+        .select_from(
+            schema.stop_times.join(
+                schema.trips, schema.trips.c.trip_id == schema.stop_times.c.trip_id
+            )
+        )
+        .where(schema.stop_times.c.stop_id.in_(stop_ids))
+        .distinct()
+    )
+    with engine.connect() as conn:
+        return {row[0] for row in conn.execute(statement)}
+
+
 def _active_service_ids(engine: Engine, service_date: DateType) -> set[str]:
     """Resolve which GTFS ``service_id`` values run on a given date.
 

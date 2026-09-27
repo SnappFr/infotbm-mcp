@@ -22,9 +22,12 @@ géré avec [uv](https://docs.astral.sh/uv/).
 | 🔎 Recherche d'arrêt par nom | Par nom, par code ou par position GPS, aucun identifiant GTFS requis |
 | 🕐 Départs temps réel | Données SIRI-Lite en direct, fusionnées sur tous les quais d'un arrêt |
 | 📅 Horaires théoriques | Premier et dernier départ pour n'importe quelle date couverte par le flux |
+| 🧭 Recherche de trajet | Trajets directs ou avec une correspondance entre deux arrêts, d'après l'horaire théorique |
 | 🚋 Exploration des lignes | Toutes les lignes, et tous les arrêts desservis, sens par sens |
 | 📍 Position des véhicules | Où se trouve un tram, un bus ou un bateau maintenant, éventuellement près d'un arrêt |
-| ⚠️ Perturbations | Les alertes en cours, publiées par ligne |
+| ⚠️ Perturbations | Les alertes en cours, publiées par ligne, filtrables par arrêt |
+| 🚲 Stations V³ (VCub) | Vélos disponibles (classiques/électriques) et bornes libres, autour d'un arrêt ou d'une position |
+| 🅿️ Parcs relais (P+R) | Places libres et capacité des parcs relais, ou des parkings payants ordinaires |
 | 🩺 Santé des flux | Fraîcheur de chaque source amont et du cache local, en un appel |
 | 💡 Prompts métier | Cinq prompts prêts à l'emploi, du « prochain départ » au « dernier tram pour rentrer » |
 | 🗄️ Cache multi-bases | SQLite par défaut, PostgreSQL et MySQL supportés |
@@ -51,18 +54,21 @@ fois.
 
 ## 🔧 Outils
 
-Huit outils MCP, qui renvoient tous du texte brut (environ un tiers des
+Onze outils MCP, qui renvoient tous du texte brut (environ un tiers des
 tokens du JSON, et ça se relit tel quel).
 
 | Outil | Paramètres | Description |
 | --- | --- | --- |
 | `find_stop` | `query`, `latitude`, `longitude`, `radius_m`, `limit` | Trouver un arrêt par nom ou par code, ou lister les arrêts proches d'une position ; chaque résultat liste les lignes qui le desservent |
-| `next_departures` | `stop`, `line`, `direction`, `limit` | Prochains départs temps réel à un arrêt ; quand rien n'est en direct, repli sur un tableau des départs encore à venir (horaire théorique, marqués « scheduled only », avec les retards GTFS-RT connus) |
+| `next_departures` | `stop`, `line`, `direction`, `limit` | Prochains départs temps réel à un arrêt ; quand rien n'est en direct, repli sur un tableau des départs encore à venir (horaire théorique, marqués « scheduled only », avec les retards GTFS-RT connus) ; suivi d'une section « Alerts » compacte quand une perturbation touche cet arrêt |
 | `list_lines` | `mode` | Toutes les lignes, groupées par mode (`tram`, `bus`, `boat`) |
 | `line_stops` | `line`, `direction` | Les arrêts desservis par une ligne, dans l'ordre, sens par sens |
 | `timetable` | `stop`, `service_date`, `line`, `direction`, `limit` | Horaire théorique à un arrêt pour une date donnée (par défaut le jour de service en cours, qui reste hier avant 4h du matin), avec premier et dernier départ |
+| `plan_trip` | `origin`, `destination`, `departure_time`, `service_date`, `limit` | Trajets concrets entre deux arrêts, directs ou avec une correspondance, classés par heure d'arrivée : ligne, sens, arrêts de montée et de descente, attente à la correspondance, durée totale ; quand plus rien ne roule ce jour-là, propose les premiers trajets du jour de service suivant, en le signalant |
 | `vehicle_positions` | `line`, `near_stop` | Position actuelle des véhicules, filtrable par ligne ou par proximité |
-| `service_alerts` | `line` | Les perturbations en cours sur le réseau |
+| `service_alerts` | `line`, `stop` | Les perturbations en cours sur le réseau ; `stop` restreint aux lignes qui desservent cet arrêt (et à toute alerte qui nomme l'arrêt directement) |
+| `bike_stations` | `near`, `latitude`, `longitude`, `radius_m`, `limit` | Stations V³ (VCub) : vélos disponibles (classiques/électriques) et bornes libres ; nécessite `BM_API_TOKEN` |
+| `park_and_ride` | `near`, `latitude`, `longitude`, `radius_m`, `limit`, `include_paid_parking` | Occupation des parcs relais (P+R) : places libres, capacité, statut ; nécessite `BM_API_TOKEN` |
 | `feed_status` | aucun | Fraîcheur de chaque source et état du cache local |
 
 Commencez par `find_stop` quand l'utilisateur nomme un lieu : les
@@ -76,6 +82,16 @@ Le service GTFS tourne après minuit : les derniers trams de la nuit sont
 listés sous la date de service de la veille. Sans `service_date` explicite,
 `timetable` affiche donc encore hier avant 4h du matin plutôt que de montrer
 une journée qui vient à peine de commencer.
+
+`plan_trip` cherche dans l'horaire théorique les trajets directs et ceux à
+une seule correspondance, sur une fenêtre de deux heures à partir du premier
+départ possible. Une correspondance se fait au même arrêt ou entre deux
+quais d'une même station, avec au moins deux minutes de battement (le flux
+ne publie pas de `transfers.txt`). Sans `departure_time`, la recherche part
+de maintenant ; une heure avant 4h du matin désigne la nuit qui suit la date
+de service, comme dans le flux. Les trajets à deux correspondances ou plus
+ne sont pas cherchés, et les horaires sont théoriques : un coup d'œil à
+`next_departures` avant de partir reste utile.
 
 Quand SIRI-Lite ne répond rien pour un arrêt (feed temps réel silencieux ou
 en panne), `next_departures` ne renvoie pas une page vide : il calcule un
@@ -97,10 +113,10 @@ récupérer un instantanément, avant même que le cache GTFS ait été construi
 | `around_here` | `latitude`, `longitude`, `radius_m` | « Qu'est-ce que je peux attraper d'où je suis ? » |
 | `plan_route` | `origin`, `destination` | « Comment je vais de A à B ? » |
 
-Attention, il n'y a aucun moteur de calcul d'itinéraire derrière
-`plan_route` : le prompt demande au modèle de reconstituer un trajet à
-partir des lignes qui desservent chaque extrémité, et d'admettre quand les
-données n'en donnent pas plutôt que d'inventer une correspondance.
+`plan_route` s'appuie sur `plan_trip`, qui ne cherche que les trajets
+directs ou à une correspondance : le prompt demande au modèle de vérifier le
+premier départ en temps réel, et d'admettre quand les données ne donnent
+aucun trajet plutôt que d'inventer une correspondance.
 
 ---
 
@@ -122,12 +138,19 @@ identifiant est envoyé en tant que `apiKey` sur les endpoints GTFS et en
 tant que `AccountKey` sur les endpoints SIRI. C'est une vraie incohérence
 entre les deux services, pas un bug d'ici.
 
-Une source optionnelle enrichit les positions de véhicules : le SAEIV de
-Bordeaux Métropole, via l'API XtraData sur `data.bordeaux-metropole.fr`.
-Elle fournit le retard en secondes et l'accessibilité PMR. Elle demande une
-clé personnelle dans `BM_API_TOKEN`, à demander sur
-[data.bordeaux-metropole.fr/opendata/key](https://data.bordeaux-metropole.fr/opendata/key).
-Sans elle, tout le reste fonctionne à l'identique.
+Des sources optionnelles, toutes sur la même API XtraData de Bordeaux
+Métropole (`data.bordeaux-metropole.fr`) et gardées par la même clé
+personnelle `BM_API_TOKEN`, à demander sur
+[data.bordeaux-metropole.fr/opendata/key](https://data.bordeaux-metropole.fr/opendata/key) :
+
+- le SAEIV, qui enrichit les positions de véhicules avec le retard en
+  secondes et l'accessibilité PMR ;
+- `CI_VCUB_P`, les stations V³ (VCub), pour `bike_stations` ;
+- `ST_PARK_P`, les parkings et parcs relais, pour `park_and_ride`.
+
+Sans cette clé, tout le reste fonctionne à l'identique ; `bike_stations` et
+`park_and_ride` répondent alors une phrase expliquant comment l'activer,
+plutôt qu'une réponse vide.
 
 Le cache GTFS se construit à la demande, au premier appel d'outil qui en a
 besoin (une trentaine de secondes), jamais au démarrage. Les rafraîchissements
@@ -138,12 +161,13 @@ option.
 
 ### Limites connues
 
-- Pas de calcul d'itinéraire : hors périmètre, et de toute façon
-  `transfers.txt` est absent du flux.
+- Pas de calcul d'itinéraire complet : `plan_trip` se limite aux trajets
+  directs ou à une correspondance, sur l'horaire théorique, sans marche à
+  pied entre arrêts distincts (`transfers.txt` est absent du flux).
 - Les perturbations sont publiées par ligne, jamais par arrêt.
 - Le taux de remplissage des véhicules n'est jamais remonté par le flux.
-- Le vélo en libre-service (GBFS) et les parcs relais ne sont pas encore
-  exposés.
+- `park_and_ride` distingue P+R et parking payant ordinaire par le champ
+  `ta_type`/`np_pr` de `ST_PARK_P`, faute de booléen dédié dans la couche.
 
 ---
 
@@ -187,6 +211,39 @@ Les mêmes réglages se lisent aussi dans `INFOTBM_TRANSPORT`, `INFOTBM_HOST`
 et `INFOTBM_PORT` ; un drapeau passé en ligne de commande prend le pas sur la
 variable d'environnement correspondante, jamais l'inverse.
 
+Dès que `--host` sort de la boucle locale (`0.0.0.0`, une IP publique...),
+définissez `INFOTBM_HTTP_TOKEN` : chaque requête sur l'endpoint MCP doit alors
+porter `Authorization: Bearer <token>`, sans quoi elle reçoit une réponse
+`401`. Sans ce jeton, un serveur ainsi exposé démarre quand même, mais avec un
+avertissement dans les logs : n'importe qui pouvant router vers cet hôte et ce
+port utiliserait le serveur (et donc les flux amont) sans restriction.
+L'endpoint `GET /health` reste volontairement accessible sans jeton, pour une
+sonde de vivacité : il répond `200` avec `{"status": "ok", "version": ...}`
+sans toucher au cache GTFS ni au réseau.
+
+### Déploiement Docker
+
+Une image est fournie pour ce même transport HTTP :
+
+```bash
+docker build -t infotbm-mcp .
+docker run -p 8000:8000 -e INFOTBM_HTTP_TOKEN=... -v infotbm-cache:/data infotbm-mcp
+```
+
+Le `Dockerfile` fixe par défaut `INFOTBM_TRANSPORT=http`, `INFOTBM_HOST=0.0.0.0`
+et `INFOTBM_CACHE_DIR=/data` (à monter en volume pour garder l'archive GTFS et
+le cache SQLite d'un redémarrage à l'autre) ; le conteneur tourne sous un
+utilisateur non root et expose `HEALTHCHECK` sur `/health`. La version du
+paquet vient du tag git (`hatch-vcs`, voir CLAUDE.md) : un `docker build .`
+sans tag accessible retombe sur `0.0.0`, et un pipeline de release peut
+passer le vrai numéro avec `--build-arg VERSION=1.2.3`. `compose.yaml`
+fournit un exemple complet (volume nommé, health check, `INFOTBM_HTTP_TOKEN`
+lu depuis l'environnement de l'hôte) :
+
+```bash
+INFOTBM_HTTP_TOKEN=$(openssl rand -hex 32) docker compose up --build
+```
+
 ## ⚙️ Configuration
 
 Toute la configuration passe par des variables d'environnement, lues dans
@@ -195,7 +252,7 @@ Toute la configuration passe par des variables d'environnement, lues dans
 | Variable | Défaut | Description |
 | --- | --- | --- |
 | `TBM_API_KEY` | clé Mecatran publique | À surcharger seulement si Keolis fait tourner la clé partagée |
-| `BM_API_TOKEN` | non définie | Clé XtraData personnelle, active l'enrichissement SAEIV (retard, PMR) |
+| `BM_API_TOKEN` | non définie | Clé XtraData personnelle : active l'enrichissement SAEIV (retard, PMR) ainsi que `bike_stations` et `park_and_ride` |
 | `DATABASE_URL` | SQLite dans `INFOTBM_CACHE_DIR` | URL SQLAlchemy : SQLite, PostgreSQL ou MySQL |
 | `INFOTBM_CACHE_DIR` | `$XDG_CACHE_HOME/infotbm-mcp` (ou `~/.cache/infotbm-mcp`) | Dossier de l'archive GTFS téléchargée et du fichier SQLite par défaut |
 | `INFOTBM_VEHICLES_TTL` | `15` | Durée de cache, en secondes, d'une réponse de positions GTFS-RT |
@@ -206,6 +263,7 @@ Toute la configuration passe par des variables d'environnement, lues dans
 | `INFOTBM_TRANSPORT` | `stdio` | Transport MCP au démarrage : `stdio` ou `http` (voir Transport HTTP ci-dessus) |
 | `INFOTBM_HOST` | `127.0.0.1` | Interface d'écoute du transport HTTP, ignorée en stdio |
 | `INFOTBM_PORT` | `8000` | Port d'écoute du transport HTTP, ignoré en stdio |
+| `INFOTBM_HTTP_TOKEN` | non définie | Jeton `Bearer` exigé sur l'endpoint MCP en transport HTTP (`/health` reste public) ; ignoré en stdio |
 
 Temps d'import mesurés sur le flux complet, un processus par backend :
 
@@ -228,6 +286,7 @@ anglais :
 - « Où est le tram B en ce moment ? »
 - « Y a-t-il des perturbations sur la ligne C ? »
 - « Liste les arrêts de la ligne A dans les deux sens. »
+- « Comment aller de Quinconces à Mériadeck vers 8h30 ? »
 - « Is the TBM feed up to date right now? »
 
 ---
@@ -274,7 +333,7 @@ donc vert sans rien lancer.
 
 ```mermaid
 flowchart TB
-    User[Client LLM / MCP] --> Server[Serveur FastMCP<br/>8 outils, 5 prompts]
+    User[Client LLM / MCP] --> Server[Serveur FastMCP<br/>11 outils, 5 prompts]
 
     subgraph Resolution
         Server --> Resolve[resolve.py<br/>nom vers groupe de quais]
@@ -286,8 +345,10 @@ flowchart TB
         SIRI[SIRI-Lite 2.0<br/>prochains départs]
     end
 
-    subgraph Optionnel
+    subgraph "Optionnel (BM_API_TOKEN)"
         SAEIV[SAEIV XtraData<br/>data.bordeaux-metropole.fr]
+        VCUB[CI_VCUB_P<br/>stations V³]
+        PARK[ST_PARK_P<br/>parkings / P+R]
     end
 
     Resolve --> Cache[(SQLite / PostgreSQL / MySQL<br/>cache GTFS construit à la demande)]
@@ -295,6 +356,8 @@ flowchart TB
     Server --> GTFSRT
     Server --> SIRI
     Server --> SAEIV
+    Server --> VCUB
+    Server --> PARK
     SAEIV -.->|retard, PMR| Server
 ```
 
