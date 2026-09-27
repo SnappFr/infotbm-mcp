@@ -521,6 +521,22 @@ class TestListLines:
         assert "Tram" in out
 
 
+class TestToolAnnotations:
+    """Every tool is read-only: no tool here writes to any store it touches."""
+
+    async def test_every_tool_is_annotated_read_only(self) -> None:
+        """All eight registered tools advertise the read-only MCP hints."""
+        async with Client(server.mcp) as client:
+            tools = await client.list_tools()
+        assert len(tools) == 8
+        for tool in tools:
+            assert tool.annotations is not None, tool.name
+            assert tool.annotations.read_only_hint is True, tool.name
+            assert tool.annotations.destructive_hint is False, tool.name
+            assert tool.annotations.idempotent_hint is True, tool.name
+            assert tool.annotations.title, tool.name
+
+
 class TestPrompts:
     """The prompt templates must be registered and render without any I/O."""
 

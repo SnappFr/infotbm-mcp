@@ -26,6 +26,7 @@ from time import monotonic
 from typing import Annotated
 
 from fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 from pydantic import Field
 from sqlalchemy import Engine, create_engine, select
 
@@ -88,6 +89,38 @@ mcp = FastMCP(
 # no wiring of their own; keeping them here would double the length of the
 # file for no benefit.
 register_prompts(mcp)
+
+
+def _annotations(title: str) -> ToolAnnotations:
+    """Build the MCP annotations shared by every tool in this module.
+
+    Every tool here only reads: none writes to the GTFS cache, SIRI, GTFS-RT
+    or SAEIV, so ``readOnlyHint``/``destructiveHint``/``idempotentHint`` are
+    the same for all eight and only ``title`` varies. ``openWorldHint`` is
+    fixed ``True`` too: the four real-time tools (next_departures,
+    vehicle_positions, service_alerts, feed_status) call live upstream feeds
+    directly, and the four GTFS-backed ones (find_stop, list_lines,
+    line_stops, timetable) go through :func:`get_engine`, which can itself
+    trigger a fresh HTTP download of the static feed from Mecatran. All eight
+    can therefore reach outside this process, so none is a closed-world tool.
+
+    Parameters
+    ----------
+    title : str
+        Short human-facing name shown instead of the Python function name.
+
+    Returns
+    -------
+    ToolAnnotations
+        Annotations to pass as ``@mcp.tool(annotations=...)``.
+    """
+    return ToolAnnotations(
+        title=title,
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=True,
+    )
 
 _settings: Settings | None = None
 _engine: Engine | None = None
@@ -538,7 +571,7 @@ def _upcoming_from_schedule(
     return board[:limit]
 
 
-@mcp.tool
+@mcp.tool(annotations=_annotations("Find stop"))
 async def find_stop(
     query: Annotated[
         str | None, Field(description="Stop name or code to search for, e.g. 'Quinconces'")
@@ -562,7 +595,7 @@ async def find_stop(
     return format_stops(stops, query=query)
 
 
-@mcp.tool
+@mcp.tool(annotations=_annotations("Next departures"))
 async def next_departures(
     stop: Annotated[str, Field(description="Stop name or GTFS stop id, e.g. 'Quinconces'")],
     line: Annotated[
@@ -641,7 +674,7 @@ async def next_departures(
     )
 
 
-@mcp.tool
+@mcp.tool(annotations=_annotations("List lines"))
 async def list_lines(
     mode: Annotated[
         str | None, Field(description="Filter by mode: 'tram', 'bus' or 'boat'")
@@ -659,7 +692,7 @@ async def list_lines(
     return format_lines(lines)
 
 
-@mcp.tool
+@mcp.tool(annotations=_annotations("Line stops"))
 async def line_stops(
     line: Annotated[str, Field(description="Line short name or id, e.g. 'B' or '11'")],
     direction: Annotated[
@@ -693,7 +726,7 @@ async def line_stops(
     return format_line_stops(described, labelled)
 
 
-@mcp.tool
+@mcp.tool(annotations=_annotations("Timetable"))
 async def timetable(
     stop: Annotated[str, Field(description="Stop name or GTFS stop id")],
     service_date: Annotated[
@@ -747,7 +780,7 @@ async def timetable(
     )
 
 
-@mcp.tool
+@mcp.tool(annotations=_annotations("Vehicle positions"))
 async def vehicle_positions(
     line: Annotated[str | None, Field(description="Restrict to one line, e.g. 'B'")] = None,
     near_stop: Annotated[
@@ -799,7 +832,7 @@ async def vehicle_positions(
     return format_vehicles(vehicles)
 
 
-@mcp.tool
+@mcp.tool(annotations=_annotations("Service alerts"))
 async def service_alerts(
     line: Annotated[str | None, Field(description="Restrict to one line, e.g. 'C'")] = None,
 ) -> str:
@@ -817,7 +850,7 @@ async def service_alerts(
     return format_alerts(alerts)
 
 
-@mcp.tool
+@mcp.tool(annotations=_annotations("Feed status"))
 async def feed_status() -> str:
     """Report how fresh every data source is, and the state of the local cache.
 
