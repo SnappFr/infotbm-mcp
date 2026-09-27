@@ -90,12 +90,112 @@ def find_stops(
             return []
         rows_by_id = {row["stop_id"]: row for row in _fetch_stops_by_id(engine, stop_ids)}
         # search_stops_by_name already ranks by relevance; preserve that order.
-        return [_row_to_stop(rows_by_id[sid]) for sid in stop_ids if sid in rows_by_id]
+        stops = [_row_to_stop(rows_by_id[sid]) for sid in stop_ids if sid in rows_by_id]
+        return _attach_lines(engine, stops)
 
     if lat is not None and lon is not None:
-        return _find_stops_near(engine, lat, lon, radius_m, limit)
+        return _attach_lines(engine, _find_stops_near(engine, lat, lon, radius_m, limit))
 
     raise ValueError("find_stops requires either 'query' or both 'lat' and 'lon'")
+
+
+def _attach_lines(engine: Engine, stops: list[Stop]) -> list[Stop]:
+    """Fill in :attr:`Stop.lines` for a batch of search results, in place.
+
+    One extra query serves the whole batch, whatever its size: eleven
+    "Quinconces" rows the model cannot otherwise tell apart is exactly the
+    problem this exists to fix, and a per-stop query would multiply with the
+    result count instead of staying constant.
+
+    Parameters
+    ----------
+    engine : sqlalchemy.engine.Engine
+        Database holding the imported GTFS cache.
+    stops : list[Stop]
+        Search results to annotate, mutated and returned for convenience.
+
+    Returns
+    -------
+    list[Stop]
+        The same `stops`, each with :attr:`Stop.lines` filled in (possibly
+        empty, when a stop or station has no scheduled service on file).
+    """
+    lines_by_stop = _lines_by_stop(engine, stops)
+    for stop in stops:
+        stop.lines = lines_by_stop.get(stop.id, [])
+    return stops
+
+
+def _lines_by_stop(engine: Engine, stops: Sequence[Stop]) -> dict[str, list[str]]:
+    """Look up which lines serve each of a set of stops, one query for all of them.
+
+    A parent station (``location_type == 1``) has no ``stop_times`` rows of
+    its own, so its lines are the union of its child platforms' lines; a
+    single join, matching either a platform's own stop_id or its
+    ``parent_station``, is enough to answer both cases at once.
+
+    Parameters
+    ----------
+    engine : sqlalchemy.engine.Engine
+        Database holding the imported GTFS cache.
+    stops : Sequence[Stop]
+        Stops to look up, a mix of platforms and parent stations.
+
+    Returns
+    -------
+    dict[str, list[str]]
+        Maps each input stop's id to the short names of the lines serving
+        it, ordered like :func:`list_lines` (numeric short names first, in
+        numeric order, then alphabetic ones). A stop with no service on file
+        is simply absent from the mapping.
+    """
+    platform_ids = {stop.id for stop in stops if not stop.is_station}
+    station_ids = {stop.id for stop in stops if stop.is_station}
+    if not platform_ids and not station_ids:
+        return {}
+
+    conditions = []
+    if platform_ids:
+        conditions.append(schema.stop_times.c.stop_id.in_(platform_ids))
+    if station_ids:
+        conditions.append(schema.stops.c.parent_station.in_(station_ids))
+
+    statement = (
+        sa.select(
+            schema.stop_times.c.stop_id,
+            schema.stops.c.parent_station,
+            schema.routes.c.route_id,
+            schema.routes.c.route_short_name,
+        )
+        .select_from(
+            schema.stop_times.join(
+                schema.stops, schema.stops.c.stop_id == schema.stop_times.c.stop_id
+            )
+            .join(schema.trips, schema.trips.c.trip_id == schema.stop_times.c.trip_id)
+            .join(schema.routes, schema.routes.c.route_id == schema.trips.c.route_id)
+        )
+        .where(sa.or_(*conditions))
+        .distinct()
+    )
+    with engine.connect() as conn:
+        rows = conn.execute(statement).all()
+
+    names_by_owner: dict[str, set[str]] = {}
+    for stop_id, parent_station, route_id, route_short_name in rows:
+        name = route_short_name or route_id
+        # The two attributions are independent, not exclusive: a platform can
+        # be a result in its own right *and* a child of a station that is
+        # also a result (a name search for "Quinconces" matches both the
+        # station and its "Quinconces - Quai A/B" platforms at once), and
+        # each owner must see this line.
+        if stop_id in platform_ids:
+            names_by_owner.setdefault(stop_id, set()).add(name)
+        if parent_station in station_ids:
+            names_by_owner.setdefault(parent_station, set()).add(name)
+
+    return {
+        owner: sorted(names, key=_line_sort_key) for owner, names in names_by_owner.items()
+    }
 
 
 def _fetch_stops_by_id(engine: Engine, stop_ids: Sequence[str]) -> list[Mapping]:
@@ -282,17 +382,17 @@ def list_lines(engine: Engine, mode: TransportMode | None = None) -> list[Line]:
                 color=row["route_color"],
             )
         )
-    lines.sort(key=_line_sort_key)
+    lines.sort(key=lambda line: _line_sort_key(line.name))
     return lines
 
 
-def _line_sort_key(line: Line) -> tuple[int, int, str]:
+def _line_sort_key(name: str) -> tuple[int, int, str]:
     """Build a natural sort key for a line's short name.
 
     Parameters
     ----------
-    line : Line
-        Line to compute a sort key for.
+    name : str
+        A line's short name, for example ``"11"`` or ``"B"``.
 
     Returns
     -------
@@ -300,9 +400,9 @@ def _line_sort_key(line: Line) -> tuple[int, int, str]:
         Numeric short names sort before alphabetic ones, then by their
         integer value; alphabetic short names sort alphabetically.
     """
-    if line.name.isdigit():
-        return (0, int(line.name), "")
-    return (1, 0, line.name)
+    if name.isdigit():
+        return (0, int(name), "")
+    return (1, 0, name)
 
 
 def _resolve_route_id(engine: Engine, line: str) -> str | None:
