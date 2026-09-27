@@ -61,6 +61,10 @@ _LINES_TTL_SECONDS = 3600.0
 _cache = TTLCache()
 
 
+class _EmptyLinesLayer(Exception):
+    """Internal signal that SV_LIGNE_A came back empty and must not be cached."""
+
+
 def is_enabled(settings: Settings) -> bool:
     """Report whether SAEIV enrichment can run at all.
 
@@ -296,18 +300,26 @@ async def _lines_layer(settings: Settings, client: httpx.AsyncClient) -> list[di
     Returns
     -------
     list of dict
-        The lines layer, as :func:`_fetch_layer` returns it (empty on any
-        upstream failure, which is cached too: a token that is rejected now
-        is not worth retrying every call for the next hour, but it will
-        naturally retry once the TTL elapses).
+        The lines layer, as :func:`_fetch_layer` returns it. An empty result
+        (any upstream failure) is returned but never cached, so the next call
+        retries instead of running without line labels for a whole hour.
     """
 
     async def fetch() -> list[dict[str, Any]]:
-        return await _fetch_layer(settings, client, _LINES_LAYER)
+        rows = await _fetch_layer(settings, client, _LINES_LAYER)
+        if not rows:
+            # _fetch_layer folds every failure into []. Caching that would let
+            # one timeout disable enrichment for the full TTL; raising instead
+            # is the one way to make TTLCache skip the store.
+            raise _EmptyLinesLayer
+        return rows
 
-    return await _cache.get_or_set(
-        f"saeiv:lines:{settings.saeiv_token}", _LINES_TTL_SECONDS, fetch
-    )
+    try:
+        return await _cache.get_or_set(
+            f"saeiv:lines:{settings.saeiv_token}", _LINES_TTL_SECONDS, fetch
+        )
+    except _EmptyLinesLayer:
+        return []
 
 
 async def fetch_vehicles(settings: Settings, line_name: str | None = None) -> list[dict[str, Any]]:
