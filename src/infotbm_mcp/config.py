@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -60,6 +61,11 @@ class Settings:
         Seconds a GTFS-RT service-alert response stays fresh in memory.
     http_timeout : float
         Per-request timeout, in seconds, for every upstream call.
+    gtfs_check_interval : int
+        Minimum seconds between two freshness checks of the GTFS static feed.
+        The feed is regenerated about once a day, so checking its ``ETag`` on
+        every tool call only adds a Mecatran round trip to each answer. Zero
+        checks on every call.
     """
 
     api_key: str = PUBLIC_MECATRAN_KEY
@@ -69,6 +75,7 @@ class Settings:
     vehicles_ttl: int = 15
     alerts_ttl: int = 30
     http_timeout: float = 30.0
+    gtfs_check_interval: int = 3600
 
     @property
     def gtfs_archive(self) -> Path:
@@ -108,6 +115,7 @@ def load_settings() -> Settings:
         vehicles_ttl=int(os.environ.get("INFOTBM_VEHICLES_TTL", "15")),
         alerts_ttl=int(os.environ.get("INFOTBM_ALERTS_TTL", "30")),
         http_timeout=float(os.environ.get("INFOTBM_HTTP_TIMEOUT", "30")),
+        gtfs_check_interval=int(os.environ.get("INFOTBM_GTFS_CHECK_INTERVAL", "3600")),
     )
 
 
@@ -128,6 +136,6 @@ def setup_logging() -> logging.Logger:
         level=level,
         logger=logger,
         fmt="%(asctime)s %(levelname)-8s %(name)s %(message)s",
-        stream=__import__("sys").stderr,
+        stream=sys.stderr,
     )
     return logger

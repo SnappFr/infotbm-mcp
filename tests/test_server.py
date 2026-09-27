@@ -8,7 +8,7 @@ or downloading anything.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -44,9 +44,16 @@ def _wire_server_to_mini_gtfs(monkeypatch, mini_gtfs_engine, tmp_path):
     )
     monkeypatch.setattr(server, "_name_cache", None)
     monkeypatch.setattr(server, "_mode_cache", None)
+    monkeypatch.setattr(server, "_next_check_at", None)
+    monkeypatch.setattr(server.loader, "freshness_verified", True)
     monkeypatch.setattr(
         server.loader, "ensure_ready", lambda engine, settings, force=False: None
     )
+
+    async def no_trip_updates(settings):
+        return {}
+
+    monkeypatch.setattr(server.gtfs_rt, "trip_updates", no_trip_updates)
 
 
 async def _call(tool: str, **arguments) -> str:
@@ -54,6 +61,59 @@ async def _call(tool: str, **arguments) -> str:
     async with Client(server.mcp) as client:
         result = await client.call_tool(tool, arguments)
         return result.data
+
+
+class TestFreshnessThrottle:
+    """The GTFS freshness check must not run on every single tool call."""
+
+    @pytest.fixture
+    def clock(self, monkeypatch) -> list[float]:
+        """Replace the server's monotonic clock with a settable one."""
+        now = [1000.0]
+        monkeypatch.setattr(server, "monotonic", lambda: now[0])
+        return now
+
+    @pytest.fixture
+    def checks(self, monkeypatch) -> list[int]:
+        """Count calls to ``loader.ensure_ready``."""
+        calls: list[int] = []
+
+        def counting(engine, settings, force=False):
+            calls.append(1)
+
+        monkeypatch.setattr(server.loader, "ensure_ready", counting)
+        return calls
+
+    async def test_second_call_within_the_interval_skips_the_check(
+        self, clock, checks
+    ) -> None:
+        """Only the first of two quick calls pays for the HEAD request."""
+        await _call("list_lines")
+        clock[0] += 10
+        await _call("list_lines")
+        assert len(checks) == 1
+
+    async def test_check_runs_again_once_the_interval_has_elapsed(
+        self, clock, checks
+    ) -> None:
+        """After gtfs_check_interval seconds the feed is checked again."""
+        await _call("list_lines")
+        clock[0] += server.get_settings().gtfs_check_interval + 1
+        await _call("list_lines")
+        assert len(checks) == 2
+
+    async def test_unverified_check_is_retried_after_a_minute(
+        self, monkeypatch, clock, checks
+    ) -> None:
+        """A HEAD that never reached Mecatran is not trusted for a full hour."""
+        monkeypatch.setattr(server.loader, "freshness_verified", False)
+        await _call("list_lines")
+        clock[0] += 30
+        await _call("list_lines")
+        assert len(checks) == 1
+        clock[0] += 31
+        await _call("list_lines")
+        assert len(checks) == 2
 
 
 class TestErrorMessages:
@@ -68,6 +128,40 @@ class TestErrorMessages:
         """An unparsable service_date must be refused cleanly."""
         out = await _call("timetable", stop=STATION_ID, service_date="not-a-date")
         assert "Invalid date" in out
+
+
+class TestUnknownLine:
+    """A line filter matching nothing must answer with guidance, not a tool error."""
+
+    async def test_timetable_with_an_unknown_line(self) -> None:
+        """An unmatched line on the timetable points at list_lines."""
+        out = await _call(
+            "timetable", stop=STATION_ID, service_date=WEEKDAY_DATE.isoformat(), line="ZZZ"
+        )
+        assert out == "No line matches 'ZZZ'. Try list_lines to see what exists."
+
+    async def test_timetable_with_a_lowercase_line(self) -> None:
+        """'b' is tram B, not an unknown line."""
+        out = await _call(
+            "timetable", stop=STATION_ID, service_date=WEEKDAY_DATE.isoformat(), line="b"
+        )
+        assert "No line matches" not in out
+        assert "Tram B" in out
+
+    async def test_line_stops_with_an_unknown_line(self) -> None:
+        """line_stops on a line that does not exist points at list_lines."""
+        out = await _call("line_stops", line="ZZZ")
+        assert out == "No line matches 'ZZZ'. Try list_lines to see what exists."
+
+    async def test_next_departures_fallback_with_an_unknown_line(self, monkeypatch) -> None:
+        """The timetable fallback must not crash on a line SIRI simply ignored."""
+
+        async def no_realtime(settings, stop_id, line=None, limit=10):
+            return []
+
+        monkeypatch.setattr(server.siri, "next_departures", no_realtime)
+        out = await _call("next_departures", stop=STATION_ID, line="ZZZ")
+        assert out == "No line matches 'ZZZ'. Try list_lines to see what exists."
 
 
 class TestTimetableDirectionFilter:
@@ -85,25 +179,164 @@ class TestTimetableDirectionFilter:
         assert "07:15" not in out
 
 
+class TestTimetableDefaultDate:
+    """Without a date, the timetable is that of the service day still running."""
+
+    async def test_before_4am_defaults_to_yesterdays_service_date(self, monkeypatch) -> None:
+        """At 00:30 the night runs still out belong to yesterday's timetable."""
+        monkeypatch.setattr(
+            server, "datetime", frozen_datetime(datetime(2026, 9, 16, 0, 30, tzinfo=PARIS))
+        )
+        out = await _call("timetable", stop=STATION_ID)
+        assert "timetable for 2026-09-15" in out
+
+    async def test_from_4am_defaults_to_todays_date(self, monkeypatch) -> None:
+        """Once the rollover hour has passed, today is today again."""
+        monkeypatch.setattr(
+            server, "datetime", frozen_datetime(datetime(2026, 9, 16, 4, 0, tzinfo=PARIS))
+        )
+        out = await _call("timetable", stop=STATION_ID)
+        assert "timetable for 2026-09-16" in out
+
+    async def test_an_explicit_date_is_taken_as_given(self, monkeypatch) -> None:
+        """The rollover only applies to the default, never to a date the caller gave."""
+        monkeypatch.setattr(
+            server, "datetime", frozen_datetime(datetime(2026, 9, 16, 0, 30, tzinfo=PARIS))
+        )
+        out = await _call("timetable", stop=STATION_ID, service_date="2026-09-16")
+        assert "timetable for 2026-09-16" in out
+
+
+class TestTimetableQueries:
+    """The timetable tool must not re-run the same query per platform and per slice."""
+
+    async def test_one_timetable_query_per_call(self, monkeypatch) -> None:
+        """Two platforms, a limit and a first/last summary still cost one query."""
+        calls = []
+        real = server.gtfs_static.timetable
+
+        def spy(*args, **kwargs):
+            calls.append(args)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(server.gtfs_static, "timetable", spy)
+        out = await _call(
+            "timetable", stop=STATION_ID, service_date=WEEKDAY_DATE.isoformat(), limit=2
+        )
+        assert len(calls) == 1
+        assert "first 06:00 (B), last 01:22 (next day) (B)" in out
+        assert "07:15" in out
+        assert "23:50" not in out
+
+
 class TestNextDeparturesFallback:
     """When real time has nothing to say, the printed timetable must fill in."""
 
-    async def test_falls_back_to_the_schedule_when_realtime_is_empty(self, monkeypatch) -> None:
-        """An empty SIRI response must yield a scheduled board, not a blank one."""
+    @pytest.fixture
+    def no_siri(self, monkeypatch) -> None:
+        """Make SIRI answer with nothing, as it does once service has ended."""
 
         async def no_realtime(settings, stop_id, line=None, limit=10):
             return []
 
         monkeypatch.setattr(server.siri, "next_departures", no_realtime)
+
+    @staticmethod
+    def _freeze(monkeypatch, *moment: int) -> None:
+        """Pin the server's clock to a Europe/Paris wall-clock time."""
         monkeypatch.setattr(
-            server, "datetime", frozen_datetime(datetime(2026, 9, 15, 7, 0, tzinfo=PARIS))
+            server, "datetime", frozen_datetime(datetime(*moment, tzinfo=PARIS))
         )
+
+    async def test_falls_back_to_the_schedule_when_realtime_is_empty(
+        self, monkeypatch, no_siri
+    ) -> None:
+        """An empty SIRI response must yield what is still to come, not a blank board."""
+        self._freeze(monkeypatch, 2026, 9, 15, 7, 0)
 
         out = await _call("next_departures", stop=STATION_ID)
 
-        assert "timetable for 2026-09-15" in out
+        assert "departures at 07:00" in out
         assert "No departures reported" not in out
+        assert "scheduled only" in out
+        assert "07:15" in out
+        assert "06:00" not in out
+
+    async def test_keeps_a_departure_due_within_the_grace_minute(
+        self, monkeypatch, no_siri
+    ) -> None:
+        """A tram scheduled thirty seconds ago may still be at the platform."""
+        self._freeze(monkeypatch, 2026, 9, 15, 6, 0, 30)
+
+        out = await _call("next_departures", stop=STATION_ID, limit=1)
+
         assert "06:00" in out
+        assert "now" in out
+
+    async def test_after_midnight_shows_yesterdays_night_service(
+        self, monkeypatch, no_siri
+    ) -> None:
+        """At 00:30 the 25:22:31 run of the previous service day is still ahead."""
+        self._freeze(monkeypatch, 2026, 9, 16, 0, 30)
+
+        out = await _call("next_departures", stop=STATION_ID, limit=3)
+
+        assert "01:22" in out
+        assert out.index("01:22") < out.index("06:00") < out.index("07:15")
+        # Yesterday's 24:08:51 left at 00:08, before now.
+        assert "00:08" not in out
+
+    async def test_applies_gtfs_rt_delays_to_scheduled_entries(
+        self, monkeypatch, no_siri
+    ) -> None:
+        """A trip GTFS-RT reports late shows its expected time and the delay."""
+        self._freeze(monkeypatch, 2026, 9, 15, 5, 50)
+
+        async def late(settings):
+            return {"B_WD_D0_1": 120}
+
+        monkeypatch.setattr(server.gtfs_rt, "trip_updates", late)
+
+        out = await _call("next_departures", stop=STATION_ID, limit=2)
+        rows = out.splitlines()[2:]
+
+        assert "06:02" in rows[0]
+        assert "(+2 min)" in rows[0]
+        assert "scheduled only" not in rows[0]
+        assert "07:15" in rows[1]
+        assert "scheduled only" in rows[1]
+
+    async def test_delay_goes_to_the_running_trip_not_tomorrows_run(
+        self, monkeypatch, no_siri
+    ) -> None:
+        """At 00:30, a delay on the 25:22 trip is yesterday's run, not tonight's."""
+        self._freeze(monkeypatch, 2026, 9, 16, 0, 30)
+
+        async def late(settings):
+            return {"B_WD_D0_4": 300}
+
+        monkeypatch.setattr(server.gtfs_rt, "trip_updates", late)
+
+        out = await _call("next_departures", stop=STATION_ID)
+
+        assert out.count("+5 min") == 1
+        assert "01:27" in out
+
+    async def test_a_gtfs_rt_outage_leaves_the_plain_schedule(
+        self, monkeypatch, no_siri
+    ) -> None:
+        """A failing trip-updates feed must degrade to the timetable, not to an error."""
+        self._freeze(monkeypatch, 2026, 9, 15, 7, 0)
+
+        async def broken(settings):
+            raise server.gtfs_rt.GtfsRtError("feed down")
+
+        monkeypatch.setattr(server.gtfs_rt, "trip_updates", broken)
+
+        out = await _call("next_departures", stop=STATION_ID)
+
+        assert "07:15" in out
+        assert "scheduled only" in out
 
     async def test_uses_the_realtime_board_when_siri_has_data(self, monkeypatch) -> None:
         """When SIRI does answer, the real-time board must be used, not the fallback."""
@@ -127,6 +360,21 @@ class TestNextDeparturesFallback:
 
         assert "departures at" in out
         assert "timetable for" not in out
+
+
+class TestGtfsInstant:
+    """GTFS times count from noon minus 12 h, which only matters on DST days."""
+
+    def test_night_time_lands_on_the_next_calendar_day(self) -> None:
+        """25:22:31 on the 15th is 01:22:31 on the 16th."""
+        moment = server._gtfs_instant(date(2026, 9, 15), "25:22:31")
+        assert moment == datetime(2026, 9, 16, 1, 22, 31, tzinfo=PARIS)
+
+    def test_spring_forward_day_keeps_the_wall_clock_time(self) -> None:
+        """On the day clocks skip 02:00-03:00, 08:00:00 still means 08:00 local."""
+        moment = server._gtfs_instant(date(2026, 3, 29), "08:00:00")
+        assert moment == datetime(2026, 3, 29, 8, 0, tzinfo=PARIS)
+        assert moment.utcoffset().total_seconds() == 7200
 
 
 class TestVehiclePositionsWiring:

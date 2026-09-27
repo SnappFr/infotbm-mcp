@@ -18,7 +18,8 @@ Two design choices are worth knowing before reading further:
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime
+from datetime import UTC, date, datetime, time, timedelta
+from time import monotonic
 from typing import Annotated
 
 from fastmcp import FastMCP
@@ -63,8 +64,40 @@ register_prompts(mcp)
 _settings: Settings | None = None
 _engine: Engine | None = None
 _engine_lock = asyncio.Lock()
+# Monotonic deadline before which get_engine() skips the GTFS freshness check.
+# None means "never checked in this process", so the first call always checks.
+_next_check_at: float | None = None
+# How soon a freshness check that could not reach Mecatran is retried. Short,
+# because such a check proved nothing, but not zero, so an outage does not add
+# a full http_timeout to every tool call either.
+_UNVERIFIED_RETRY_S = 60.0
+# GTFS service days run past midnight (this feed writes night runs as 24:xx
+# up to 30:09:00), so at 00:30 the trams still running belong to yesterday's
+# timetable. 04:00 is the usual transit-day boundary: the network is quietest
+# then, and a caller wanting a later night run can still pass the date.
+_SERVICE_DAY_ROLLOVER_HOUR = 4
+# A departure scheduled a moment ago may well still be at the platform, and
+# the board would rather show it as "now" than hide a tram the rider can see.
+_FALLBACK_GRACE = timedelta(minutes=1)
 _name_cache: tuple[dict[str, str], dict[str, str]] | None = None
 _mode_cache: tuple[dict[str, TransportMode], dict[str, TransportMode]] | None = None
+
+
+def _unknown_line(line: str) -> str:
+    """Return the guidance given when a line filter matches no route.
+
+    Parameters
+    ----------
+    line : str
+        The line reference the caller gave.
+
+    Returns
+    -------
+    str
+        One sentence pointing at ``list_lines``, shared by every tool taking a
+        line so the wording cannot drift between them.
+    """
+    return f"No line matches {line!r}. Try list_lines to see what exists."
 
 
 def get_settings() -> Settings:
@@ -85,18 +118,26 @@ async def get_engine() -> Engine:
     """Return the database engine, importing the GTFS feed if needed.
 
     The import is guarded by a lock so two concurrent tool calls on a cold
-    cache do not both download twenty megabytes.
+    cache do not both download twenty megabytes. The freshness check itself
+    (an HTTP HEAD to Mecatran) runs at most once per
+    ``Settings.gtfs_check_interval``: the feed changes about once a day, and
+    paying a round trip on every tool call bought nothing. A check that could
+    not reach Mecatran counts for one minute only, and one that raised (a
+    failed import) does not count at all, so both are retried on a later call.
 
     Returns
     -------
     Engine
         A ready SQLAlchemy engine whose GTFS tables are populated.
     """
-    global _engine
+    global _engine, _next_check_at
     settings = get_settings()
     async with _engine_lock:
         if _engine is None:
             _engine = create_engine(settings.database_url, future=True)
+        started = monotonic()
+        if _next_check_at is not None and started < _next_check_at:
+            return _engine
         # ensure_ready is synchronous and occasionally slow (download plus
         # import), so it runs in a worker thread to keep the event loop free.
         stats = await asyncio.to_thread(loader.ensure_ready, _engine, settings)
@@ -105,6 +146,10 @@ async def get_engine() -> Engine:
             global _name_cache, _mode_cache
             _name_cache = None
             _mode_cache = None
+        interval = settings.gtfs_check_interval
+        if not loader.freshness_verified:
+            interval = min(interval, _UNVERIFIED_RETRY_S)
+        _next_check_at = started + interval
     return _engine
 
 
@@ -242,7 +287,7 @@ def _matches_direction(destination: str | None, wanted: str | None) -> bool:
     return bool(destination) and wanted.casefold() in destination.casefold()
 
 
-def _timetable_for_group(engine, group: StopGroup, day, line, limit, direction=None):
+def _timetable_for_group(engine, group: StopGroup, day, line, direction=None):
     """Merge the scheduled departures of every platform of a stop.
 
     Parameters
@@ -257,26 +302,149 @@ def _timetable_for_group(engine, group: StopGroup, day, line, limit, direction=N
         Optional line filter.
     direction : str or None
         Optional terminus filter, matched as a substring of the headsign.
-    limit : int or None
-        Maximum entries returned, applied after merging so the earliest
-        departures of the whole stop win rather than the earliest of one
-        arbitrary platform.
 
     Returns
     -------
     list of ScheduledDeparture
-        Departures ordered by time. GTFS times beyond 24:00:00 sort correctly
-        as text, which is exactly why they are kept as written.
+        The whole day, ordered by time. GTFS times beyond 24:00:00 sort
+        correctly as text, which is exactly why they are kept as written.
+        Callers slice it themselves: one query then serves the listing and
+        the first/last summary alike.
+
+    Raises
+    ------
+    gtfs_static.UnknownLineError
+        When `line` matches no route.
     """
-    merged = []
-    for stop_id in group.ids:
-        merged.extend(
-            entry
-            for entry in gtfs_static.timetable(engine, stop_id, day, line, None)
-            if _matches_direction(entry.destination, direction)
-        )
+    merged = [
+        entry
+        for entry in gtfs_static.timetable(engine, group.ids, day, line, None)
+        if _matches_direction(entry.destination, direction)
+    ]
     merged.sort(key=lambda entry: (entry.departure_time, entry.line_name))
-    return merged[:limit] if limit else merged
+    return merged
+
+
+def _current_service_day(now: datetime) -> date:
+    """Return the GTFS service date a passenger means by "today".
+
+    Parameters
+    ----------
+    now : datetime
+        Current Europe/Paris time.
+
+    Returns
+    -------
+    datetime.date
+        The calendar date, or the previous one before
+        ``_SERVICE_DAY_ROLLOVER_HOUR``, when the night service still running
+        is listed under yesterday's service date.
+    """
+    if now.hour < _SERVICE_DAY_ROLLOVER_HOUR:
+        return now.date() - timedelta(days=1)
+    return now.date()
+
+
+def _gtfs_instant(service_day: date, gtfs_time: str) -> datetime:
+    """Turn a GTFS time on a service date into an aware Europe/Paris instant.
+
+    GTFS measures stop times from "noon minus 12 h" of the service date, not
+    from midnight: the two only differ on the two DST days, where counting
+    from midnight would land an hour off (or on a wall-clock time that does
+    not exist). Going through UTC keeps the arithmetic in elapsed time, and
+    handles hours beyond 24 (night runs, up to 30:09:00 here) for free.
+
+    Parameters
+    ----------
+    service_day : datetime.date
+        Service date the time belongs to.
+    gtfs_time : str
+        ``HH:MM:SS`` as written in the feed, hours possibly 24 or more.
+
+    Returns
+    -------
+    datetime
+        The departure instant, expressed in Europe/Paris.
+    """
+    hours, minutes, seconds = (int(part) for part in gtfs_time.split(":"))
+    noon = datetime.combine(service_day, time(12), tzinfo=PARIS)
+    origin = noon.astimezone(UTC) - timedelta(hours=12)
+    elapsed = timedelta(hours=hours, minutes=minutes, seconds=seconds)
+    return (origin + elapsed).astimezone(PARIS)
+
+
+def _upcoming_from_schedule(
+    engine, group: StopGroup, now: datetime, line, direction, limit: int,
+    delays: dict[str, int],
+) -> list[Departure]:
+    """Build a departure board from the timetable when real time is silent.
+
+    Parameters
+    ----------
+    engine : Engine
+        Database holding the imported GTFS cache.
+    group : StopGroup
+        Platforms to combine.
+    now : datetime
+        Current Europe/Paris time; only departures from about now are kept.
+    line : str or None
+        Optional line filter.
+    direction : str or None
+        Optional terminus filter, matched as a substring of the headsign.
+    limit : int
+        Maximum entries returned, applied after merging and sorting.
+    delays : dict of str to int
+        GTFS-RT delay in seconds per trip_id, possibly empty.
+
+    Returns
+    -------
+    list of Departure
+        Upcoming departures, soonest first. Entries carrying a GTFS-RT delay
+        are marked real time; the others are flagged as scheduled only.
+
+    Raises
+    ------
+    gtfs_static.UnknownLineError
+        When `line` matches no route.
+    """
+    today = now.date()
+    # Yesterday's service day still runs after midnight, as 24:xx times; only
+    # that tail of it can still be ahead of us.
+    candidates = [
+        (_gtfs_instant(service_day, entry.departure_time), entry)
+        for service_day, night_only in ((today - timedelta(days=1), True), (today, False))
+        for entry in _timetable_for_group(engine, group, service_day, line, direction)
+        if not night_only or entry.departure_time >= "24:00:00"
+    ]
+    candidates.sort(key=lambda pair: (pair[0], pair[1].line_name))
+
+    cutoff = now - _FALLBACK_GRACE
+    claimed: set[str] = set()
+    board: list[Departure] = []
+    for scheduled, entry in candidates:
+        # A trip_id runs every day its service does, but GTFS-RT only predicts
+        # the run under way or about to start. The delay therefore goes to the
+        # first run of that trip that has not left yet, never to tomorrow's.
+        delay = delays.get(entry.trip_id) if entry.trip_id not in claimed else None
+        expected = scheduled + timedelta(seconds=delay) if delay is not None else None
+        if (expected or scheduled) < cutoff:
+            continue
+        if delay is not None:
+            claimed.add(entry.trip_id)
+        board.append(
+            Departure(
+                line_name=entry.line_name,
+                line_id=entry.line_id,
+                mode=entry.mode,
+                destination=entry.destination,
+                scheduled=scheduled,
+                expected=expected,
+                delay_seconds=delay,
+                realtime=delay is not None,
+            )
+        )
+    board.sort(key=_departure_key)
+    return board[:limit]
 
 
 @mcp.tool
@@ -319,8 +487,9 @@ async def next_departures(
 
     A named stop such as Quinconces covers several platforms, and the live
     feed answers per platform, so all of them are queried at once and merged.
-    Falls back to the printed timetable when nothing is running, which usually
-    means service has ended for the day.
+    Falls back to the printed timetable when the live feed has nothing,
+    listing what is still scheduled from now on (marked "scheduled only"),
+    with GTFS-RT delays applied where that feed knows them.
     """
     group = await _resolve_group(stop)
     if group is None:
@@ -360,17 +529,24 @@ async def next_departures(
             merged, group.name, group.primary.id, platforms=len(group.stops)
         )
 
-    # Nothing live: show what is still scheduled today rather than an empty
-    # board, flagged as timetable-only by the formatter.
+    # Nothing from SIRI: show what the timetable says is still to come rather
+    # than an empty board. GTFS-RT trip updates are a separate feed that may
+    # still know about delays, so they refine the schedule when available.
     engine = await get_engine()
-    today = datetime.now(PARIS).date()
-    scheduled = await asyncio.to_thread(
-        _timetable_for_group, engine, group, today, line, limit, direction
-    )
-    if scheduled:
-        return format_timetable(scheduled, group.name, today.isoformat())
+    now = datetime.now(PARIS)
+    try:
+        delays = await gtfs_rt.trip_updates(settings)
+    except gtfs_rt.GtfsRtError as exc:
+        logger.warning("GTFS-RT trip updates unavailable: %s", exc)
+        delays = {}
+    try:
+        upcoming = await asyncio.to_thread(
+            _upcoming_from_schedule, engine, group, now, line, direction, limit, delays
+        )
+    except gtfs_static.UnknownLineError:
+        return _unknown_line(line)
     return format_departures(
-        [], group.name, group.primary.id, platforms=len(group.stops)
+        upcoming, group.name, group.primary.id, now=now, platforms=len(group.stops)
     )
 
 
@@ -401,9 +577,12 @@ async def line_stops(
 ) -> str:
     """List the stops served by a line, in order, for each direction."""
     engine = await get_engine()
-    by_direction = await asyncio.to_thread(gtfs_static.line_stops, engine, line, direction)
+    try:
+        by_direction = await asyncio.to_thread(gtfs_static.line_stops, engine, line, direction)
+    except gtfs_static.UnknownLineError:
+        return _unknown_line(line)
     if not by_direction:
-        return f"No line matches {line!r}. Try list_lines to see what exists."
+        return _unknown_line(line)
 
     all_lines = await asyncio.to_thread(gtfs_static.list_lines, engine, None)
     needle = line.casefold()
@@ -412,7 +591,7 @@ async def line_stops(
         None,
     )
     if described is None:
-        return f"No line matches {line!r}. Try list_lines to see what exists."
+        return _unknown_line(line)
 
     # The source keys directions by GTFS direction_id, which means nothing to a
     # reader. Label each one by its terminus instead.
@@ -427,7 +606,13 @@ async def line_stops(
 async def timetable(
     stop: Annotated[str, Field(description="Stop name or GTFS stop id")],
     service_date: Annotated[
-        str | None, Field(description="Date as YYYY-MM-DD; defaults to today")
+        str | None,
+        Field(
+            description=(
+                "Date as YYYY-MM-DD; defaults to the current service day: "
+                "before 04:00 that is yesterday's date"
+            )
+        ),
     ] = None,
     line: Annotated[str | None, Field(description="Restrict to one line, e.g. 'B'")] = None,
     direction: Annotated[
@@ -440,27 +625,35 @@ async def timetable(
 
     This answers questions like "what time is the last tram B towards Pessac
     on Sunday". It reads the printed timetable, not live data, so it works for
-    any date the feed covers.
+    any date the feed covers. Without a date it shows the current service
+    day, which before 04:00 is still yesterday's: night runs after midnight
+    belong to the previous day's timetable.
     """
     group = await _resolve_group(stop)
     if group is None:
         return f"No stop matches {stop!r}. Try find_stop to look it up."
 
     try:
-        day = date.fromisoformat(service_date) if service_date else datetime.now(PARIS).date()
+        day = (
+            date.fromisoformat(service_date)
+            if service_date
+            else _current_service_day(datetime.now(PARIS))
+        )
     except ValueError:
         return f"Invalid date {service_date!r}. Use the YYYY-MM-DD format."
 
     engine = await get_engine()
-    entries = await asyncio.to_thread(
-        _timetable_for_group, engine, group, day, line, limit, direction
-    )
-    full_day = await asyncio.to_thread(
-        _timetable_for_group, engine, group, day, line, None, direction
-    )
+    try:
+        full_day = await asyncio.to_thread(
+            _timetable_for_group, engine, group, day, line, direction
+        )
+    except gtfs_static.UnknownLineError:
+        return _unknown_line(line)
     first = full_day[0] if full_day else None
     last = full_day[-1] if full_day else None
-    return format_timetable(entries, group.name, day.isoformat(), first=first, last=last)
+    return format_timetable(
+        full_day[:limit], group.name, day.isoformat(), first=first, last=last
+    )
 
 
 @mcp.tool

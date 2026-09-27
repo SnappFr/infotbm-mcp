@@ -13,6 +13,7 @@ from infotbm_mcp.resolve import mode_lookup, stop_group
 from .conftest import (
     AMBIGUOUS_SHORT_NAME,
     BUS_SHORT_NAME,
+    BUS_STOP2_ID,
     GAMBETTA1_ID,
     GAMBETTA1_NAME,
     GAMBETTA2_NAME,
@@ -73,6 +74,33 @@ class TestStopGroupPriority:
     ) -> None:
         """A substring of an unserved-elsewhere name still falls back to ILIKE."""
         group = stop_group(mini_gtfs_engine, "Madère")
+        assert group is not None
+        assert group.name == GAMBETTA2_NAME
+
+    def test_accentless_lowercase_name_resolves_like_find_stop(self, mini_gtfs_engine) -> None:
+        """'begles' must find 'Bègles Terminus', as find_stop already does."""
+        group = stop_group(mini_gtfs_engine, "begles")
+        assert group is not None
+        assert group.name == "Bègles Terminus"
+        assert group.ids == [BUS_STOP2_ID]
+
+    def test_accentless_exact_name_still_beats_a_longer_partial(
+        self, mini_gtfs_engine
+    ) -> None:
+        """'gambetta' is Gambetta itself, never the longer 'Gambetta - Madère'."""
+        group = stop_group(mini_gtfs_engine, "GAMBETTA")
+        assert group is not None
+        assert group.ids == [GAMBETTA1_ID]
+
+    def test_partial_name_prefers_the_shortest_match(self, mini_gtfs_engine) -> None:
+        """'gamb' matches both Gambettas; the shorter name wins, not an arbitrary row."""
+        group = stop_group(mini_gtfs_engine, "gamb")
+        assert group is not None
+        assert group.name == GAMBETTA1_NAME
+
+    def test_partial_accentless_name_resolves(self, mini_gtfs_engine) -> None:
+        """'madere' without its accent still reaches 'Gambetta - Madère'."""
+        group = stop_group(mini_gtfs_engine, "madere")
         assert group is not None
         assert group.name == GAMBETTA2_NAME
 

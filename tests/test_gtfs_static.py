@@ -91,6 +91,30 @@ class TestParentStationExpansion:
         assert "07:15:00" not in [d.departure_time for d in single_platform]
 
 
+class TestSeveralStops:
+    """A whole stop group is one query, with the same answer as its parts merged."""
+
+    def test_sequence_equals_the_union_of_single_calls(self, mini_gtfs_engine) -> None:
+        """Two platforms at once return what the two calls return together."""
+        both = gtfs_static.timetable(mini_gtfs_engine, [PLAT_A_ID, PLAT_B_ID], WEEKDAY_DATE)
+        apart = gtfs_static.timetable(
+            mini_gtfs_engine, PLAT_A_ID, WEEKDAY_DATE
+        ) + gtfs_static.timetable(mini_gtfs_engine, PLAT_B_ID, WEEKDAY_DATE)
+        assert sorted(d.trip_id for d in both) == sorted(d.trip_id for d in apart)
+        assert [d.departure_time for d in both] == sorted(d.departure_time for d in both)
+
+    def test_station_in_a_sequence_is_expanded_once(self, mini_gtfs_engine) -> None:
+        """A station next to one of its own platforms must not double its departures."""
+        mixed = gtfs_static.timetable(mini_gtfs_engine, [STATION_ID, PLAT_A_ID], WEEKDAY_DATE)
+        station = gtfs_static.timetable(mini_gtfs_engine, STATION_ID, WEEKDAY_DATE)
+        assert mixed == station
+
+    def test_unknown_stop_in_a_sequence_raises(self, mini_gtfs_engine) -> None:
+        """One bad id in the list is still an error, as it is on its own."""
+        with pytest.raises(ValueError, match="Unknown stop_id 'NOPE'"):
+            gtfs_static.timetable(mini_gtfs_engine, [PLAT_A_ID, "NOPE"], WEEKDAY_DATE)
+
+
 class TestLineStops:
     """A line's stop pattern must read as a path, one block per direction."""
 
@@ -156,6 +180,18 @@ class TestTimetableLineFilter:
         entries = gtfs_static.timetable(mini_gtfs_engine, PESSAC_ID, WEEKDAY_DATE, line="B")
         assert entries
         assert all(entry.line_name == "B" for entry in entries)
+
+    def test_line_short_name_matches_case_insensitively(self, mini_gtfs_engine) -> None:
+        """'b' must select tram B exactly as 'B' does."""
+        upper = gtfs_static.timetable(mini_gtfs_engine, PESSAC_ID, WEEKDAY_DATE, line="B")
+        lower = gtfs_static.timetable(mini_gtfs_engine, PESSAC_ID, WEEKDAY_DATE, line="b")
+        assert lower == upper
+        assert gtfs_static._resolve_route_id(mini_gtfs_engine, "b") == TRAM_ROUTE_ID
+
+    def test_unknown_line_raises_a_typed_error(self, mini_gtfs_engine) -> None:
+        """The tools catch exactly this subclass, so it must be what is raised."""
+        with pytest.raises(gtfs_static.UnknownLineError):
+            gtfs_static.timetable(mini_gtfs_engine, PLAT_B_ID, WEEKDAY_DATE, line="ZZZ")
 
     def test_unknown_line_raises_value_error(self, mini_gtfs_engine) -> None:
         """As with line_stops, an unmatched line filter is an error, not silence."""

@@ -261,6 +261,29 @@ class TestNeedsImport:
 
         assert loader.needs_import(engine, settings) is False
 
+    def test_flags_whether_the_remote_etag_was_actually_compared(
+        self, respx_mock, settings, engine, monkeypatch
+    ) -> None:
+        """The server throttles on this flag, so a blind trust must be visible."""
+        monkeypatch.setattr(loader, "freshness_verified", True)
+        schema.create_core_tables(engine)
+        with engine.begin() as conn:
+            conn.execute(sa.insert(schema.feed_meta).values(id=1))
+            conn.execute(
+                sa.update(schema.feed_meta)
+                .where(schema.feed_meta.c.id == 1)
+                .values(etag="same-etag", imported_at=datetime.now(UTC))
+            )
+        route = respx_mock.head(GTFS_URL)
+
+        route.mock(side_effect=httpx.ConnectError("boom"))
+        loader.needs_import(engine, settings)
+        assert loader.freshness_verified is False
+
+        route.mock(return_value=httpx.Response(200, headers={"ETag": "same-etag"}))
+        loader.needs_import(engine, settings)
+        assert loader.freshness_verified is True
+
 
 class TestImportGtfs:
     """Parsing a GTFS ZIP into the SQLite schema: counts, feed_meta, indexes.

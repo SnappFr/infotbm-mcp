@@ -52,6 +52,12 @@ _LOCK_WAIT_TIMEOUT = timedelta(seconds=60)
 #: Delay between polls while waiting for a concurrent import to finish.
 _LOCK_POLL_INTERVAL = 1.0
 
+#: Whether the last :func:`needs_import` call actually compared against the
+#: remote ``ETag``. False after an unreachable Mecatran, where the cache was
+#: trusted blind: the server reads this to retry such a check soon instead of
+#: trusting the cache for a whole ``gtfs_check_interval``.
+freshness_verified = True
+
 
 @dataclass
 class ImportStats:
@@ -164,6 +170,7 @@ def needs_import(engine: Engine, settings: Settings) -> bool:
         ``False`` when the stored data already matches the remote feed, or
         when Mecatran cannot be reached at all (in which case the existing
         cache, if any, is trusted rather than forcing a failing download).
+        That last case also sets :data:`freshness_verified` to False.
     """
     schema.create_core_tables(engine)
     _ensure_feed_meta_row(engine)
@@ -175,10 +182,13 @@ def needs_import(engine: Engine, settings: Settings) -> bool:
             )
         ).first()
 
+    global freshness_verified
     if row is None or row.imported_at is None:
+        freshness_verified = True
         return True
 
     remote = remote_etag(settings)
+    freshness_verified = remote is not None
     if remote is None:
         return False
     return row.etag != remote
