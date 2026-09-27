@@ -33,11 +33,13 @@ géré avec [uv](https://docs.astral.sh/uv/).
 ## ⚡ Démarrage rapide
 
 ```bash
-git clone https://github.com/obeone/infotbm-mcp.git
-cd infotbm-mcp
-uv sync
-claude mcp add infotbm -- uv --directory "$PWD" run infotbm-mcp
+claude mcp add infotbm -- uvx infotbm-mcp
 ```
+
+Ça suppose que `infotbm-mcp` soit déjà publié sur PyPI. Si ce n'est pas
+encore le cas (ou si vous préférez travailler sur une copie locale), la
+section Installation plus bas détaille la variante en clonant le dépôt, qui
+fonctionne dans tous les cas.
 
 C'est toute l'installation : pas de clé à demander, pas de base à
 provisionner. Il ne reste qu'à demander à votre assistant « quand passe le
@@ -54,11 +56,11 @@ tokens du JSON, et ça se relit tel quel).
 
 | Outil | Paramètres | Description |
 | --- | --- | --- |
-| `find_stop` | `query`, `latitude`, `longitude`, `radius_m`, `limit` | Trouver un arrêt par nom ou par code, ou lister les arrêts proches d'une position |
-| `next_departures` | `stop`, `line`, `direction`, `limit` | Prochains départs temps réel à un arrêt, avec repli sur l'horaire théorique quand rien n'est en direct |
+| `find_stop` | `query`, `latitude`, `longitude`, `radius_m`, `limit` | Trouver un arrêt par nom ou par code, ou lister les arrêts proches d'une position ; chaque résultat liste les lignes qui le desservent |
+| `next_departures` | `stop`, `line`, `direction`, `limit` | Prochains départs temps réel à un arrêt ; quand rien n'est en direct, repli sur un tableau des départs encore à venir (horaire théorique, marqués « scheduled only », avec les retards GTFS-RT connus) |
 | `list_lines` | `mode` | Toutes les lignes, groupées par mode (`tram`, `bus`, `boat`) |
 | `line_stops` | `line`, `direction` | Les arrêts desservis par une ligne, dans l'ordre, sens par sens |
-| `timetable` | `stop`, `service_date`, `line`, `direction`, `limit` | Horaire théorique à un arrêt pour une date donnée, avec premier et dernier départ |
+| `timetable` | `stop`, `service_date`, `line`, `direction`, `limit` | Horaire théorique à un arrêt pour une date donnée (par défaut le jour de service en cours, qui reste hier avant 4h du matin), avec premier et dernier départ |
 | `vehicle_positions` | `line`, `near_stop` | Position actuelle des véhicules, filtrable par ligne ou par proximité |
 | `service_alerts` | `line` | Les perturbations en cours sur le réseau |
 | `feed_status` | aucun | Fraîcheur de chaque source et état du cache local |
@@ -67,7 +69,19 @@ Commencez par `find_stop` quand l'utilisateur nomme un lieu : les
 identifiants renvoyés sont exactement ce qu'attendent les autres outils. Un
 nom d'arrêt comme « Quinconces » couvre plusieurs quais ; le serveur le
 résout vers le groupe de quais qu'un voyageur a réellement en tête, et les
-interroge tous d'un coup.
+interroge tous d'un coup. La résolution tolère accents et casse, donc
+« Begles » retrouve « Bègles » sans avoir à taper l'accent.
+
+Le service GTFS tourne après minuit : les derniers trams de la nuit sont
+listés sous la date de service de la veille. Sans `service_date` explicite,
+`timetable` affiche donc encore hier avant 4h du matin plutôt que de montrer
+une journée qui vient à peine de commencer.
+
+Quand SIRI-Lite ne répond rien pour un arrêt (feed temps réel silencieux ou
+en panne), `next_departures` ne renvoie pas une page vide : il calcule un
+tableau des départs encore à venir à partir de l'horaire théorique, complété
+par les retards GTFS-RT quand ce flux les connaît. Ces lignes sont marquées
+« scheduled only » quand aucun retard n'a pu leur être associé.
 
 ## 💡 Prompts
 
@@ -159,6 +173,20 @@ démarre alors le serveur en stdio à la demande. N'importe quel autre client
 MCP fonctionne pareil : la commande à lancer est
 `uv --directory <dépôt> run infotbm-mcp`.
 
+### Transport HTTP
+
+Par défaut le serveur parle stdio, lancé à la demande par le client MCP.
+Pour le partager entre plusieurs clients ou plusieurs instances (typiquement
+avec PostgreSQL ou MySQL comme cache commun), lancez-le en HTTP à la place :
+
+```bash
+uv run infotbm-mcp --transport http --host 0.0.0.0 --port 8000
+```
+
+Les mêmes réglages se lisent aussi dans `INFOTBM_TRANSPORT`, `INFOTBM_HOST`
+et `INFOTBM_PORT` ; un drapeau passé en ligne de commande prend le pas sur la
+variable d'environnement correspondante, jamais l'inverse.
+
 ## ⚙️ Configuration
 
 Toute la configuration passe par des variables d'environnement, lues dans
@@ -173,7 +201,11 @@ Toute la configuration passe par des variables d'environnement, lues dans
 | `INFOTBM_VEHICLES_TTL` | `15` | Durée de cache, en secondes, d'une réponse de positions GTFS-RT |
 | `INFOTBM_ALERTS_TTL` | `30` | Durée de cache, en secondes, d'une réponse de perturbations GTFS-RT |
 | `INFOTBM_HTTP_TIMEOUT` | `30` | Timeout par requête, en secondes, pour tous les appels amont |
+| `INFOTBM_GTFS_CHECK_INTERVAL` | `3600` | Intervalle minimal, en secondes, entre deux vérifications de fraîcheur du flux GTFS statique (`0` = à chaque appel d'outil) |
 | `INFOTBM_LOG_LEVEL` | `INFO` | Niveau de log, affiché en couleur sur stderr |
+| `INFOTBM_TRANSPORT` | `stdio` | Transport MCP au démarrage : `stdio` ou `http` (voir Transport HTTP ci-dessus) |
+| `INFOTBM_HOST` | `127.0.0.1` | Interface d'écoute du transport HTTP, ignorée en stdio |
+| `INFOTBM_PORT` | `8000` | Port d'écoute du transport HTTP, ignoré en stdio |
 
 Temps d'import mesurés sur le flux complet, un processus par backend :
 
