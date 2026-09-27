@@ -500,23 +500,61 @@ def _stop_ids_in_scope(engine: Engine, stop_id: str) -> list[str]:
     ValueError
         If `stop_id` does not exist in the cache.
     """
+    return _stop_ids_in_scope_many(engine, [stop_id])
+
+
+def _stop_ids_in_scope_many(engine: Engine, stop_ids: Sequence[str]) -> list[str]:
+    """Expand several stop references at once, as :func:`_stop_ids_in_scope` does.
+
+    Two queries whatever the number of references, instead of one or two per
+    reference: a multi-platform stop would otherwise multiply round trips.
+
+    Parameters
+    ----------
+    engine : sqlalchemy.engine.Engine
+        Database holding the imported GTFS cache.
+    stop_ids : Sequence[str]
+        ``stop_id`` values, platforms or parent stations, in any mix.
+
+    Returns
+    -------
+    list[str]
+        The expanded platform stop_ids, in the order of `stop_ids`, each one
+        listed once even when two references overlap.
+
+    Raises
+    ------
+    ValueError
+        If any of `stop_ids` does not exist in the cache.
+    """
+    wanted = list(dict.fromkeys(stop_ids))
     with engine.connect() as conn:
-        row = conn.execute(
-            sa.select(schema.stops.c.location_type).where(schema.stops.c.stop_id == stop_id)
-        ).first()
-        if row is None:
-            raise ValueError(f"Unknown stop_id {stop_id!r}")
-
-        if row[0] == 1:
-            children = conn.execute(
-                sa.select(schema.stops.c.stop_id).where(
-                    schema.stops.c.parent_station == stop_id
+        location = {
+            row.stop_id: row.location_type
+            for row in conn.execute(
+                sa.select(schema.stops.c.stop_id, schema.stops.c.location_type).where(
+                    schema.stops.c.stop_id.in_(wanted)
                 )
-            ).all()
-            child_ids = [child[0] for child in children]
-            return child_ids or [stop_id]
+            )
+        }
+        missing = [stop_id for stop_id in wanted if stop_id not in location]
+        if missing:
+            raise ValueError(f"Unknown stop_id {missing[0]!r}")
 
-    return [stop_id]
+        stations = [stop_id for stop_id in wanted if location[stop_id] == 1]
+        children: dict[str, list[str]] = {}
+        if stations:
+            for row in conn.execute(
+                sa.select(schema.stops.c.stop_id, schema.stops.c.parent_station).where(
+                    schema.stops.c.parent_station.in_(stations)
+                )
+            ):
+                children.setdefault(row.parent_station, []).append(row.stop_id)
+
+    expanded: list[str] = []
+    for stop_id in wanted:
+        expanded.extend(children.get(stop_id) or [stop_id])
+    return list(dict.fromkeys(expanded))
 
 
 def _active_service_ids(engine: Engine, service_date: DateType) -> set[str]:
@@ -570,7 +608,7 @@ def _active_service_ids(engine: Engine, service_date: DateType) -> set[str]:
 
 def timetable(
     engine: Engine,
-    stop_id: str,
+    stop_id: str | Sequence[str],
     date: DateType,
     line: str | None = None,
     limit: int | None = None,
@@ -585,8 +623,10 @@ def timetable(
     ----------
     engine : sqlalchemy.engine.Engine
         Database holding the imported GTFS cache.
-    stop_id : str
-        A ``stop_id``, platform or parent station.
+    stop_id : str or Sequence[str]
+        A ``stop_id``, platform or parent station, or several of them. Every
+        platform is merged into one query, so a whole stop group costs the
+        same as a single platform.
     date : datetime.date
         Service date to query.
     line : str or None, default None
@@ -610,7 +650,8 @@ def timetable(
         if `line` is given but matches neither a ``route_id`` nor a
         ``route_short_name``.
     """
-    stop_ids = _stop_ids_in_scope(engine, stop_id)
+    references = [stop_id] if isinstance(stop_id, str) else list(stop_id)
+    stop_ids = _stop_ids_in_scope_many(engine, references)
     active_services = _active_service_ids(engine, date)
     if not active_services:
         return []

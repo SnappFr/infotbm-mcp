@@ -279,7 +279,7 @@ def _matches_direction(destination: str | None, wanted: str | None) -> bool:
     return bool(destination) and wanted.casefold() in destination.casefold()
 
 
-def _timetable_for_group(engine, group: StopGroup, day, line, limit, direction=None):
+def _timetable_for_group(engine, group: StopGroup, day, line, direction=None):
     """Merge the scheduled departures of every platform of a stop.
 
     Parameters
@@ -294,26 +294,27 @@ def _timetable_for_group(engine, group: StopGroup, day, line, limit, direction=N
         Optional line filter.
     direction : str or None
         Optional terminus filter, matched as a substring of the headsign.
-    limit : int or None
-        Maximum entries returned, applied after merging so the earliest
-        departures of the whole stop win rather than the earliest of one
-        arbitrary platform.
 
     Returns
     -------
     list of ScheduledDeparture
-        Departures ordered by time. GTFS times beyond 24:00:00 sort correctly
-        as text, which is exactly why they are kept as written.
+        The whole day, ordered by time. GTFS times beyond 24:00:00 sort
+        correctly as text, which is exactly why they are kept as written.
+        Callers slice it themselves: one query then serves the listing and
+        the first/last summary alike.
+
+    Raises
+    ------
+    gtfs_static.UnknownLineError
+        When `line` matches no route.
     """
-    merged = []
-    for stop_id in group.ids:
-        merged.extend(
-            entry
-            for entry in gtfs_static.timetable(engine, stop_id, day, line, None)
-            if _matches_direction(entry.destination, direction)
-        )
+    merged = [
+        entry
+        for entry in gtfs_static.timetable(engine, group.ids, day, line, None)
+        if _matches_direction(entry.destination, direction)
+    ]
     merged.sort(key=lambda entry: (entry.departure_time, entry.line_name))
-    return merged[:limit] if limit else merged
+    return merged
 
 
 @mcp.tool
@@ -403,8 +404,9 @@ async def next_departures(
     today = datetime.now(PARIS).date()
     try:
         scheduled = await asyncio.to_thread(
-            _timetable_for_group, engine, group, today, line, limit, direction
+            _timetable_for_group, engine, group, today, line, direction
         )
+        scheduled = scheduled[:limit]
     except gtfs_static.UnknownLineError:
         return _unknown_line(line)
     if scheduled:
@@ -496,17 +498,16 @@ async def timetable(
 
     engine = await get_engine()
     try:
-        entries = await asyncio.to_thread(
-            _timetable_for_group, engine, group, day, line, limit, direction
-        )
         full_day = await asyncio.to_thread(
-            _timetable_for_group, engine, group, day, line, None, direction
+            _timetable_for_group, engine, group, day, line, direction
         )
     except gtfs_static.UnknownLineError:
         return _unknown_line(line)
     first = full_day[0] if full_day else None
     last = full_day[-1] if full_day else None
-    return format_timetable(entries, group.name, day.isoformat(), first=first, last=last)
+    return format_timetable(
+        full_day[:limit], group.name, day.isoformat(), first=first, last=last
+    )
 
 
 @mcp.tool

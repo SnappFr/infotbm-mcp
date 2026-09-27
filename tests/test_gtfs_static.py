@@ -91,6 +91,30 @@ class TestParentStationExpansion:
         assert "07:15:00" not in [d.departure_time for d in single_platform]
 
 
+class TestSeveralStops:
+    """A whole stop group is one query, with the same answer as its parts merged."""
+
+    def test_sequence_equals_the_union_of_single_calls(self, mini_gtfs_engine) -> None:
+        """Two platforms at once return what the two calls return together."""
+        both = gtfs_static.timetable(mini_gtfs_engine, [PLAT_A_ID, PLAT_B_ID], WEEKDAY_DATE)
+        apart = gtfs_static.timetable(
+            mini_gtfs_engine, PLAT_A_ID, WEEKDAY_DATE
+        ) + gtfs_static.timetable(mini_gtfs_engine, PLAT_B_ID, WEEKDAY_DATE)
+        assert sorted(d.trip_id for d in both) == sorted(d.trip_id for d in apart)
+        assert [d.departure_time for d in both] == sorted(d.departure_time for d in both)
+
+    def test_station_in_a_sequence_is_expanded_once(self, mini_gtfs_engine) -> None:
+        """A station next to one of its own platforms must not double its departures."""
+        mixed = gtfs_static.timetable(mini_gtfs_engine, [STATION_ID, PLAT_A_ID], WEEKDAY_DATE)
+        station = gtfs_static.timetable(mini_gtfs_engine, STATION_ID, WEEKDAY_DATE)
+        assert mixed == station
+
+    def test_unknown_stop_in_a_sequence_raises(self, mini_gtfs_engine) -> None:
+        """One bad id in the list is still an error, as it is on its own."""
+        with pytest.raises(ValueError, match="Unknown stop_id 'NOPE'"):
+            gtfs_static.timetable(mini_gtfs_engine, [PLAT_A_ID, "NOPE"], WEEKDAY_DATE)
+
+
 class TestLineStops:
     """A line's stop pattern must read as a path, one block per direction."""
 

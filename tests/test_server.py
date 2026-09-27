@@ -174,6 +174,28 @@ class TestTimetableDirectionFilter:
         assert "07:15" not in out
 
 
+class TestTimetableQueries:
+    """The timetable tool must not re-run the same query per platform and per slice."""
+
+    async def test_one_timetable_query_per_call(self, monkeypatch) -> None:
+        """Two platforms, a limit and a first/last summary still cost one query."""
+        calls = []
+        real = server.gtfs_static.timetable
+
+        def spy(*args, **kwargs):
+            calls.append(args)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(server.gtfs_static, "timetable", spy)
+        out = await _call(
+            "timetable", stop=STATION_ID, service_date=WEEKDAY_DATE.isoformat(), limit=2
+        )
+        assert len(calls) == 1
+        assert "first 06:00 (B), last 01:22 (next day) (B)" in out
+        assert "07:15" in out
+        assert "23:50" not in out
+
+
 class TestNextDeparturesFallback:
     """When real time has nothing to say, the printed timetable must fill in."""
 
