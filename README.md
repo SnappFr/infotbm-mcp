@@ -187,6 +187,39 @@ Les mêmes réglages se lisent aussi dans `INFOTBM_TRANSPORT`, `INFOTBM_HOST`
 et `INFOTBM_PORT` ; un drapeau passé en ligne de commande prend le pas sur la
 variable d'environnement correspondante, jamais l'inverse.
 
+Dès que `--host` sort de la boucle locale (`0.0.0.0`, une IP publique...),
+définissez `INFOTBM_HTTP_TOKEN` : chaque requête sur l'endpoint MCP doit alors
+porter `Authorization: Bearer <token>`, sans quoi elle reçoit une réponse
+`401`. Sans ce jeton, un serveur ainsi exposé démarre quand même, mais avec un
+avertissement dans les logs : n'importe qui pouvant router vers cet hôte et ce
+port utiliserait le serveur (et donc les flux amont) sans restriction.
+L'endpoint `GET /health` reste volontairement accessible sans jeton, pour une
+sonde de vivacité : il répond `200` avec `{"status": "ok", "version": ...}`
+sans toucher au cache GTFS ni au réseau.
+
+### Déploiement Docker
+
+Une image est fournie pour ce même transport HTTP :
+
+```bash
+docker build -t infotbm-mcp .
+docker run -p 8000:8000 -e INFOTBM_HTTP_TOKEN=... -v infotbm-cache:/data infotbm-mcp
+```
+
+Le `Dockerfile` fixe par défaut `INFOTBM_TRANSPORT=http`, `INFOTBM_HOST=0.0.0.0`
+et `INFOTBM_CACHE_DIR=/data` (à monter en volume pour garder l'archive GTFS et
+le cache SQLite d'un redémarrage à l'autre) ; le conteneur tourne sous un
+utilisateur non root et expose `HEALTHCHECK` sur `/health`. La version du
+paquet vient du tag git (`hatch-vcs`, voir CLAUDE.md) : un `docker build .`
+sans tag accessible retombe sur `0.0.0`, et un pipeline de release peut
+passer le vrai numéro avec `--build-arg VERSION=1.2.3`. `compose.yaml`
+fournit un exemple complet (volume nommé, health check, `INFOTBM_HTTP_TOKEN`
+lu depuis l'environnement de l'hôte) :
+
+```bash
+INFOTBM_HTTP_TOKEN=$(openssl rand -hex 32) docker compose up --build
+```
+
 ## ⚙️ Configuration
 
 Toute la configuration passe par des variables d'environnement, lues dans
@@ -206,6 +239,7 @@ Toute la configuration passe par des variables d'environnement, lues dans
 | `INFOTBM_TRANSPORT` | `stdio` | Transport MCP au démarrage : `stdio` ou `http` (voir Transport HTTP ci-dessus) |
 | `INFOTBM_HOST` | `127.0.0.1` | Interface d'écoute du transport HTTP, ignorée en stdio |
 | `INFOTBM_PORT` | `8000` | Port d'écoute du transport HTTP, ignoré en stdio |
+| `INFOTBM_HTTP_TOKEN` | non définie | Jeton `Bearer` exigé sur l'endpoint MCP en transport HTTP (`/health` reste public) ; ignoré en stdio |
 
 Temps d'import mesurés sur le flux complet, un processus par backend :
 

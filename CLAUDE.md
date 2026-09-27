@@ -13,7 +13,9 @@ uv run pytest -m db -q                     # cross-backend tests (see below)
 uv run ruff check .                        # lint (E,F,I,UP,B,D: docstrings enforced)
 uv run infotbm-mcp                         # run the server over stdio
 uv run infotbm-mcp --transport http        # or over HTTP (also --host, --port,
-                                            # INFOTBM_TRANSPORT/_HOST/_PORT)
+                                            # INFOTBM_TRANSPORT/_HOST/_PORT,
+                                            # INFOTBM_HTTP_TOKEN)
+docker build -t infotbm-mcp .               # container image (see Dockerfile)
 ```
 
 The whole suite is offline: `tests/conftest.py` builds a synthetic mini-GTFS
@@ -210,6 +212,37 @@ strategy must keep both halves of that contract.
 
 `stops.name_normalized` is computed once at import time via `normalize_name()`,
 so no query path normalizes on the fly.
+
+### HTTP transport: auth, health, and the container image
+
+`INFOTBM_HTTP_TOKEN` (`Settings.http_token`) gates the http transport, not
+stdio. It is enforced by `_BearerAuthMiddleware`
+([server.py](src/infotbm_mcp/server.py)), a small ASGI middleware rather than
+a `fastmcp.server.auth.TokenVerifier`: the latter's protected-resource
+metadata is OAuth-issuer machinery this server has no use for with one static
+token. `main()` builds it via `_http_middleware(settings)` and only passes
+`middleware=` to `mcp.run()` when a token is set, so the existing
+no-auth-configured path (and its tests) is untouched. `GET /health`
+(`@mcp.custom_route`) is deliberately outside that middleware's reach and
+never calls `get_engine()`: a liveness probe must answer even mid-import or
+during an upstream outage. `main()` also logs a warning, not an error, when
+`--host`/`INFOTBM_HOST` is non-loopback with no token set — the server still
+starts, since refusing to start would be a bigger surprise than an
+unauthenticated port on a network the operator presumably controls.
+
+The `Dockerfile` runs this http transport by default
+(`INFOTBM_TRANSPORT=http`, `INFOTBM_HOST=0.0.0.0`) with `INFOTBM_CACHE_DIR`
+pointed at `/data`, meant to be a volume. Its multi-stage build hits one
+GTFS-unrelated trap: `uv sync --no-install-project` still needs `README.md`
+present, because `pyproject.toml`'s `readme = "README.md"` is read while
+hatchling builds project *metadata*, before any project files are installed;
+the dependencies-only layer therefore bind-mounts `README.md` alongside
+`uv.lock`/`pyproject.toml`, not just the latter two as a dependency-only
+layer usually would. The image version comes from `hatch-vcs`
+(`SETUPTOOLS_SCM_PRETEND_VERSION`, settable via `--build-arg VERSION=...`);
+with neither a build arg nor a resolvable git tag in the build context,
+`pyproject.toml`'s `fallback_version = "0.0.0"` is what keeps a plain
+`docker build .` from failing outright.
 
 ### Stop resolution: platform groups
 
