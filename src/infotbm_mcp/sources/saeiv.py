@@ -38,7 +38,7 @@ from infotbm_mcp.cache import TTLCache, get_shared_client
 from infotbm_mcp.config import SAEIV_BASE, Settings
 from infotbm_mcp.models import VehiclePosition
 
-logger = logging.getLogger("infotbm_mcp")
+logger = logging.getLogger("infotbm_mcp.sources.saeiv")
 
 # XtraData layer names, as published by Bordeaux Métropole's WFS-derived API.
 _VEHICLES_LAYER = "SV_VEHIC_P"

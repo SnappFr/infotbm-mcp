@@ -295,7 +295,7 @@ async def next_departures(
         return await _get_json(settings, "stop-monitoring", {"MonitoringRef": monitoring_ref})
 
     data = await _cache.get_or_set(
-        f"siri:stop-monitoring:{stop_id}", _STOP_MONITORING_TTL_SECONDS, fetch
+        f"siri:stop-monitoring:{stop_id}:{settings.api_key}", _STOP_MONITORING_TTL_SECONDS, fetch
     )
 
     try:
