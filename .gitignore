@@ -11,3 +11,4 @@ cache/
 .env
 RELEASE_NOTES.md
 dist/
+.claude/
