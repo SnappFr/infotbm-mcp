@@ -24,6 +24,24 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # Same pattern as tag_regex in pyproject.toml. A tag hatch-vcs cannot
+      # parse would only fail the build job, after the GitHub Release below
+      # is already out, so it is refused here before anything is published.
+      - name: Check the tag shape
+        id: tag
+        run: |
+          tag="${{ github.ref_name }}"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-?(a|b|rc)[0-9]+)?$ ]]; then
+            echo "::error::Tag $tag is not vX.Y.Z or vX.Y.Z{a,b,rc}N" \
+                 "(an optional hyphen before the suffix). Nothing was published."
+            exit 1
+          fi
+          if [[ -n "${BASH_REMATCH[1]}" ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v4
         with:
           # The changelog is committed back to main, so check out the branch
@@ -81,8 +99,9 @@ jobs:
           tag_name: ${{ github.ref_name }}
           name: ${{ github.ref_name }}
           body_path: RELEASE_NOTES.md
-          # A tag carrying a suffix (v1.0.0-rc1) is flagged as a pre-release.
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          # A tag carrying a pre-release suffix (v1.0.0rc1, v1.0.0-rc1) is
+          # flagged as such; the "Check the tag shape" step decided which.
+          prerelease: ${{ steps.tag.outputs.prerelease == 'true' }}
 
   build:
     name: Build distribution
@@ -142,8 +161,10 @@ jobs:
     #      name alone is what PyPI's Trusted Publisher config matches against).
     # Until that Trusted Publisher exists, this job's OIDC exchange with PyPI
     # is rejected and the first release fails here even though build/release
-    # succeeded above. Re-running the workflow on the same tag after adding
-    # the publisher is safe (see the "tag must be an ancestor of main" guard).
+    # succeeded above. Re-running the workflow on the same tag afterwards is
+    # safe: the changelog commit is skipped when nothing changed, the GitHub
+    # Release for the tag is updated in place, and skip-existing below turns
+    # files PyPI already holds into a no-op instead of an upload error.
     environment: pypi
     permissions:
       id-token: write
@@ -156,3 +177,5 @@ jobs:
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true

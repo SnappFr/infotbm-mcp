@@ -58,10 +58,14 @@ build-backend = "hatchling.build"
 source = "vcs"
 
 [tool.hatch.version.raw-options]
-# Only annotated `vX.Y.Z` tags are releases. A clone with no tags at all (a
-# fresh fork, a shallow CI checkout) must still install rather than fail, hence
-# the fallback.
-tag_regex = "^v(?P<version>\\d+\\.\\d+\\.\\d+)$"
+# Releases are annotated `vX.Y.Z` tags; pre-releases add a PEP 440 suffix,
+# with or without a hyphen: `v1.0.0rc1`, `v1.0.0-rc1`, `v1.0.0a1`, `v1.0.0-b2`.
+# setuptools-scm normalizes both spellings to `1.0.0rc1`. Any other tag shape
+# (`v1.0.0-beta1`, `v1.0`) fails the build outright, which is why release.yml
+# checks the same pattern before publishing anything. A clone with no tags at
+# all (a fresh fork, a shallow CI checkout) must still install rather than
+# fail, hence the fallback.
+tag_regex = "^v(?P<version>\\d+\\.\\d+\\.\\d+(?:-?(?:a|b|rc)\\d+)?)$"
 fallback_version = "0.0.0"
 
 [tool.hatch.build.targets.wheel]
