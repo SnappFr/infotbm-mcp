@@ -111,8 +111,9 @@ follows `main`, and `X.Y.Z` / `X.Y` / `X` follow the tag, the same numbering
 where most `docker pull`s land by habit and GHCR is where the rest of this
 project's CI already lives; keeping both means neither becomes a silent single
 point of failure. Publishing needs one secret the maintainer creates by hand,
-`DOCKERHUB_TOKEN` (a Docker Hub access token scoped to write on the
-`obeoneorg` namespace, never the account password), plus an optional
+`DOCKERHUB_TOKEN` (a Docker Hub access token with read, write and delete
+scope on the `obeoneorg` namespace, never the account password; delete is
+what the description upload below requires), plus an optional
 `DOCKERHUB_USERNAME` repository *variable* (plain text, not a secret) if the
 account name ever needs to differ from the `obeone` fallback baked into the
 workflow.
