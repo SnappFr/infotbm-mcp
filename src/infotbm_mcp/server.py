@@ -20,7 +20,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hmac
+import os
 import re
+import signal
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, time, timedelta
@@ -1494,7 +1496,23 @@ def main(argv: Sequence[str] | None = None) -> None:
             )
         mcp.run(**run_kwargs)
     else:
+        _terminate_on_sigterm()
         mcp.run()
+
+
+def _terminate_on_sigterm() -> None:
+    """Make SIGTERM end the process, even when it runs as PID 1.
+
+    The kernel gives PID 1 no default signal actions, so in a container
+    (``docker run -i image --transport stdio``) SIGTERM is simply ignored and
+    ``docker stop`` waits out its grace period before a SIGKILL. The http
+    transport does not need this: uvicorn installs its own graceful handler.
+    Raising ``KeyboardInterrupt`` instead is not enough, since the thread
+    blocked reading stdin keeps the interpreter from shutting down; exiting
+    immediately with the conventional ``128 + signum`` status is exactly what
+    the default action does for any other PID.
+    """
+    signal.signal(signal.SIGTERM, lambda signum, _frame: os._exit(128 + signum))
 
 
 if __name__ == "__main__":

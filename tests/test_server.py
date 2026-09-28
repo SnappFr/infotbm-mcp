@@ -8,6 +8,7 @@ or downloading anything.
 
 from __future__ import annotations
 
+import signal
 from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo
 
@@ -862,8 +863,33 @@ class TestCliTransport:
         calls: list[tuple[tuple, dict]] = []
         monkeypatch.setattr(server, "_settings", settings)
         monkeypatch.setattr(server.mcp, "run", lambda *a, **kw: calls.append((a, kw)))
+        # Keep the real SIGTERM handler out of the pytest process itself.
+        monkeypatch.setattr(server, "_terminate_on_sigterm", lambda: None)
         server.main([])
         assert calls == [((), {})]
+
+    def test_stdio_makes_sigterm_exit_with_143(self, monkeypatch) -> None:
+        """As PID 1 in a container, stdio mode must still die on `docker stop`."""
+        settings = Settings(database_url="sqlite+pysqlite:///:memory:")
+        handlers: dict = {}
+        exits: list[int] = []
+        monkeypatch.setattr(server, "_settings", settings)
+        monkeypatch.setattr(server.mcp, "run", lambda *a, **kw: None)
+        monkeypatch.setattr(server.signal, "signal", lambda sig, h: handlers.__setitem__(sig, h))
+        monkeypatch.setattr(server.os, "_exit", exits.append)
+        server.main([])
+        handlers[signal.SIGTERM](signal.SIGTERM, None)
+        assert exits == [143]
+
+    def test_http_leaves_sigterm_to_uvicorn(self, monkeypatch) -> None:
+        """The http transport leaves SIGTERM to uvicorn's own graceful handler."""
+        settings = Settings(database_url="sqlite+pysqlite:///:memory:")
+        handlers: dict = {}
+        monkeypatch.setattr(server, "_settings", settings)
+        monkeypatch.setattr(server.mcp, "run", lambda *a, **kw: None)
+        monkeypatch.setattr(server.signal, "signal", lambda sig, h: handlers.__setitem__(sig, h))
+        server.main(["--transport", "http"])
+        assert handlers == {}
 
     def test_main_runs_http_with_the_given_host_and_port(self, monkeypatch) -> None:
         """main() with --transport http must pass transport/host/port to mcp.run."""
