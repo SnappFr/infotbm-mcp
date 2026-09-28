@@ -95,8 +95,13 @@ EXPOSE 8000
 # urllib.request.urlopen raises on a non-2xx status, so a plain call is
 # already a pass/fail check; no separate status inspection needed. curl is
 # not shipped in python:3.12-slim, which is why this uses the stdlib instead.
-HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-  CMD python -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=2).read()"
+# The port follows INFOTBM_PORT (a --port flag cannot be seen from here, so
+# change the port through the env var). In stdio mode there is no HTTP
+# endpoint to probe, whether stdio was chosen by env var or by a
+# `--transport stdio` argument (visible in PID 1's command line), so the check
+# passes instead of flagging every stdio container unhealthy.
+HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 \
+  CMD python -c "import os, urllib.request as u; stdio = os.environ.get('INFOTBM_TRANSPORT') == 'stdio' or b'stdio' in open('/proc/1/cmdline', 'rb').read(); stdio or u.urlopen('http://127.0.0.1:%s/health' % os.environ.get('INFOTBM_PORT', '8000'), timeout=2).read()"
 
 # ENTRYPOINT, not CMD: `docker run image --transport stdio` then appends to
 # it (`infotbm-mcp --transport stdio`) instead of replacing it outright, which
