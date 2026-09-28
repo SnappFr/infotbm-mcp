@@ -1,97 +1,100 @@
-# Public launch readiness
+# Ouverture au public : état des lieux
 
-Assessment of whether the HTTP transport can be opened to the general public,
-written on 2026-09-27 against `main` at `c3b4146`. File and line references
-point at that commit; re-check them before acting, the code will move.
+Peut-on ouvrir le transport HTTP au grand public ? Évaluation rédigée le
+2026-09-27 sur `main` au commit `c3b4146`. Les références fichier:ligne
+pointent vers ce commit ; revérifie-les avant d'agir, le code aura bougé.
 
-**Verdict: no-go for now.** Nothing blocks a public launch on legal grounds.
-Four code defects and one credential issue do, plus two questions only the
-upstream producers can answer.
+**Verdict : pas encore.** Rien ne bloque sur le plan juridique. Quatre défauts
+de code et un problème de clé bloquent, plus deux questions auxquelles seuls
+les producteurs de données peuvent répondre.
 
-## 1. Upstream terms and limits (needs action)
+## 1. Conditions et limites des API amont (action requise)
 
-### Mecatran: GTFS, GTFS-RT, SIRI-Lite
+### Mecatran : GTFS, GTFS-RT, SIRI-Lite
 
-- All three feeds belong to one transport.data.gouv.fr dataset,
+- Les trois flux appartiennent à un seul jeu de données de
+  transport.data.gouv.fr,
   [Réseau urbain et scolaire TBM](https://transport.data.gouv.fr/datasets/offres-de-services-bus-tram-et-scolaire-au-format-gtfs-gtfs-rt-siri-lite-1),
-  published by Bordeaux Métropole under **Licence Ouverte v1.0**.
-- Resources: GTFS [83024](https://transport.data.gouv.fr/resources/83024),
+  publié par Bordeaux Métropole sous **Licence Ouverte v1.0**.
+- Ressources : GTFS [83024](https://transport.data.gouv.fr/resources/83024),
   GTFS-RT trip updates [83025](https://transport.data.gouv.fr/resources/83025),
-  vehicle positions [83026](https://transport.data.gouv.fr/resources/83026),
-  alerts [83027](https://transport.data.gouv.fr/resources/83027), SIRI-Lite
+  positions des véhicules [83026](https://transport.data.gouv.fr/resources/83026),
+  alertes [83027](https://transport.data.gouv.fr/resources/83027), SIRI-Lite
   stop-monitoring [83031](https://transport.data.gouv.fr/resources/83031),
-  producer SIRI-Lite documentation [83034](https://transport.data.gouv.fr/resources/83034).
-- The shared key is `opendata-bordeaux-metropole-flux-gtfs-rt`, the one
-  resource 83025 publishes. No rate limit or quota is published for it,
-  neither on transport.data.gouv.fr nor by Mecatran.
-- Mecatran defers the question to the network: "check with your agency
-  regarding terms of service (rate limiting, key transferability)"
-  ([Urbiplan dev guide](https://pub.mecatran.com/docs/urbiplan_dev_guide_en.html)).
-- Redistribution through a third-party service is allowed by the licence.
-  Nothing on the dataset page or in the
-  [PAN user obligations](https://doc.transport.data.gouv.fr/le-point-d-acces-national/cadre-juridique/obligations-des-utilisateurs-de-donnees)
-  forbids it.
-- Producer contact: Keolis Bordeaux Métropole Mobilités (KB2M, SIREN
-  908286636), operator of the network and publisher of infotbm.com
-  ([ART decision 2024-073](https://www.legifrance.gouv.fr/jorf/id/JORFTEXT000050716324)).
-  No direct address was found; go through the dataset's contact form on
-  transport.data.gouv.fr.
+  documentation SIRI-Lite du producteur [83034](https://transport.data.gouv.fr/resources/83034).
+- La clé partagée est `opendata-bordeaux-metropole-flux-gtfs-rt`, celle que
+  publie la ressource 83025. Aucune limite de débit ni aucun quota n'est
+  publié pour elle, ni sur transport.data.gouv.fr ni chez Mecatran.
+- Mecatran renvoie la question au réseau : « check with your agency regarding
+  terms of service (rate limiting, key transferability) »
+  ([guide développeur Urbiplan](https://pub.mecatran.com/docs/urbiplan_dev_guide_en.html)).
+- La licence autorise la redistribution par un service tiers. Rien sur la
+  page du jeu de données ni dans les
+  [obligations des utilisateurs du PAN](https://doc.transport.data.gouv.fr/le-point-d-acces-national/cadre-juridique/obligations-des-utilisateurs-de-donnees)
+  ne l'interdit.
+- Contact producteur : Keolis Bordeaux Métropole Mobilités (KB2M, SIREN
+  908286636), exploitant du réseau et éditeur d'infotbm.com
+  ([décision ART 2024-073](https://www.legifrance.gouv.fr/jorf/id/JORFTEXT000050716324)).
+  Pas d'adresse directe trouvée : passer par le formulaire de contact du jeu
+  de données sur transport.data.gouv.fr.
 
-**Action:** ask KB2M for a dedicated key and its ceiling before launch.
+**Action :** demander à KB2M une clé dédiée et son plafond avant l'ouverture.
 
-### Bordeaux Métropole XtraData (`BM_API_TOKEN`)
+### XtraData de Bordeaux Métropole (`BM_API_TOKEN`)
 
-- Keys are granted by manual request
+- Les clés s'obtiennent sur demande manuelle
   ([demande de clé](https://opendata.bordeaux-metropole.fr/pages/demande-cle/)).
-  No quota figures and no terms of use covering a personal key behind a
-  public service were found.
-- Layers used: `SV_LIGNE_A`, `SV_VEHIC_P` (SAEIV enrichment), `CI_VCUB_P`,
-  `ST_PARK_P`.
+  Aucun quota chiffré, et aucune CGU disant si une clé personnelle peut
+  servir un service public.
+- Couches utilisées : `SV_LIGNE_A`, `SV_VEHIC_P` (enrichissement SAEIV),
+  `CI_VCUB_P`, `ST_PARK_P`.
 
-**Action:** do not expose a personal token through a public instance.
+**Action :** ne pas exposer une clé personnelle derrière une instance
+publique.
 
-### Keyless alternatives
+### Sources sans clé
 
-- Bikes: GBFS on transport.data.gouv.fr,
+- Vélos : GBFS sur transport.data.gouv.fr,
   [station-le-velo-en-temps-reel-1](https://transport.data.gouv.fr/datasets/station-le-velo-en-temps-reel-1),
-  and the GBFS export of
+  et l'export GBFS de
   [ci_vcub_p](https://opendata.bordeaux-metropole.fr/explore/dataset/ci_vcub_p/)
-  (refreshed every 2 min 30 s).
-- Car parks and P+R:
+  (rafraîchi toutes les 2 min 30 s).
+- Parkings et P+R :
   [st_park_p](https://opendata.bordeaux-metropole.fr/explore/dataset/st_park_p/)
-  through the anonymous Opendatasoft API. Opendatasoft enforces a daily,
-  per-portal quota reported in `X-RateLimit-*` headers and answers 429 once
-  it is spent ([Opendatasoft API docs](https://help.opendatasoft.com/apis/ods-search-v1/));
-  the figure configured for this portal is not published.
-- Vehicles: no open equivalent of `SV_VEHIC_P` was confirmed. GTFS-RT vehicle
-  positions cover the essentials.
+  via l'API Opendatasoft anonyme. Opendatasoft applique un quota journalier
+  propre à chaque portail, annoncé dans les en-têtes `X-RateLimit-*`, et
+  répond 429 une fois épuisé
+  ([doc API Opendatasoft](https://help.opendatasoft.com/apis/ods-search-v1/)) ;
+  la valeur configurée pour ce portail n'est pas publiée.
+- Véhicules : aucun équivalent ouvert de `SV_VEHIC_P` confirmé. Les positions
+  GTFS-RT couvrent l'essentiel.
 
-**Action:** in public mode, move `bike_stations` and `park_and_ride` to these
-sources and disable SAEIV enrichment.
+**Action :** en mode public, basculer `bike_stations` et `park_and_ride` sur
+ces sources et désactiver l'enrichissement SAEIV.
 
-### Search keywords used
+### Mots-clés de recherche utilisés
 
-| Keywords | Result |
+| Mots-clés | Résultat |
 | --- | --- |
-| `transport.data.gouv.fr TBM Bordeaux GTFS Keolis dataset` | dataset and resource pages |
-| `transport.data.gouv.fr TBM Bordeaux SIRI Lite dataset` | Licence Ouverte v1.0, SIRI-Lite resources |
-| `bdx.mecatran.com API key rate limit terms of use` | no Mecatran-side limit, deferred to the agency |
-| `data.bordeaux-metropole.fr XtraData API clé quotas conditions utilisation` | key request form, no figures |
-| `opendata.bordeaux-metropole.fr ci_vcub_p licence` | ODbL, GBFS export |
-| `transport.data.gouv.fr GBFS VCub Bordeaux vélo libre-service` | keyless GBFS dataset |
-| `opendatasoft API anonymous rate limit quota` | daily per-portal quota, no Bordeaux figure |
-| `TBM marque INPI Bordeaux Métropole Keolis dépôt marque` | company register only, marks register not queried |
+| `transport.data.gouv.fr TBM Bordeaux GTFS Keolis dataset` | pages du jeu de données et des ressources |
+| `transport.data.gouv.fr TBM Bordeaux SIRI Lite dataset` | Licence Ouverte v1.0, ressources SIRI-Lite |
+| `bdx.mecatran.com API key rate limit terms of use` | pas de limite côté Mecatran, renvoi vers le réseau |
+| `data.bordeaux-metropole.fr XtraData API clé quotas conditions utilisation` | formulaire de demande, aucun chiffre |
+| `opendata.bordeaux-metropole.fr ci_vcub_p licence` | ODbL, export GBFS |
+| `transport.data.gouv.fr GBFS VCub Bordeaux vélo libre-service` | jeu GBFS sans clé |
+| `opendatasoft API anonymous rate limit quota` | quota journalier par portail, pas de chiffre pour Bordeaux |
+| `TBM marque INPI Bordeaux Métropole Keolis dépôt marque` | registre des entreprises seulement, registre des marques non interrogé |
 
-## 2. Data licences (needs action)
+## 2. Licences des données (action requise)
 
-| Data | Licence | Obligation |
+| Données | Licence | Obligation |
 | --- | --- | --- |
-| GTFS, GTFS-RT, SIRI-Lite (TBM network) | [Licence Ouverte v1.0](https://www.etalab.gouv.fr/licence-ouverte-open-licence/) | cite the source and the date of last update; no share-alike |
-| Bikes, car parks, SAEIV (Bordeaux Métropole) | [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1_0/) | attribution and licence notice; share-alike only if a derived database is republished, not for live pass-through answers |
+| GTFS, GTFS-RT, SIRI-Lite (réseau TBM) | [Licence Ouverte v1.0](https://www.etalab.gouv.fr/licence-ouverte-open-licence/) | citer la source et la date de dernière mise à jour ; pas de partage à l'identique |
+| Vélos, parkings, SAEIV (Bordeaux Métropole) | [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1_0/) | attribution et mention de la licence ; partage à l'identique seulement si une base dérivée est republiée, pas pour des réponses relayées en temps réel |
 
-The README cites Licence Ouverte (`README.md:124-125`) without version or
-date, and does not mention ODbL. Suggested attribution, for the README and
-the `feed_status` output:
+Le README cite la Licence Ouverte (`README.md:124-125`) sans version ni date,
+et ne mentionne pas l'ODbL. Attribution proposée, pour le README et la sortie
+de `feed_status` :
 
 > Données TBM (horaires, temps réel) : Bordeaux Métropole / Keolis Bordeaux
 > Métropole Mobilités, via transport.data.gouv.fr, Licence Ouverte v1.0.
@@ -100,150 +103,158 @@ the `feed_status` output:
 > Données vélos et parkings : Bordeaux Métropole, licence ODbL 1.0,
 > opendata.bordeaux-metropole.fr.
 
-## 3. Upstream load (acceptable, two gaps)
+## 3. Charge envoyée à l'amont (acceptable, deux trous)
 
-Caches are keyed per request and coalesce concurrent misses on the same key
-(`cache.py:103-113`), so load grows with the number of distinct platforms
-queried, not with the number of users.
+Les caches sont indexés par requête et fusionnent les requêtes identiques
+simultanées (`cache.py:103-113`) : la charge croît avec le nombre de quais
+distincts interrogés, pas avec le nombre d'utilisateurs.
 
-| Tool | Cold cache | Warm cache |
+| Outil | Cache froid | Cache chaud |
 | --- | --- | --- |
-| `next_departures` | up to 9: 1 to 6 SIRI stop-monitoring (one per platform, `DEFAULT_GROUP_SIZE`), lines-discovery, alerts, trip updates when SIRI returns nothing | 0 |
-| `vehicle_positions` | 1 GTFS-RT; with a token, plus `SV_LIGNE_A` and `SV_VEHIC_P` | 1 per call with a token (`SV_VEHIC_P` uncached) |
+| `next_departures` | jusqu'à 9 : 1 à 6 SIRI stop-monitoring (un par quai, `DEFAULT_GROUP_SIZE`), lines-discovery, alertes, trip updates si SIRI ne renvoie rien | 0 |
+| `vehicle_positions` | 1 GTFS-RT ; avec une clé, plus `SV_LIGNE_A` et `SV_VEHIC_P` | 1 par appel avec une clé (`SV_VEHIC_P` sans cache) |
 | `service_alerts` | 1 | 0 |
-| `bike_stations`, `park_and_ride` | 1 XtraData layer | 0 |
-| `feed_status` | 3 GTFS-RT, 1 SIRI check-status | 1 per call (check-status uncached) |
+| `bike_stations`, `park_and_ride` | 1 couche XtraData | 0 |
+| `feed_status` | 3 GTFS-RT, 1 SIRI check-status | 1 par appel (check-status sans cache) |
 | `find_stop`, `list_lines`, `line_stops`, `timetable`, `plan_trip` | 0 | 0 |
 
-On top of that, `get_engine()` sends one HEAD per
-`INFOTBM_GTFS_CHECK_INTERVAL` (every 60 s while unverified), and a full
-download on an empty database.
+En plus, `get_engine()` envoie un HEAD par `INFOTBM_GTFS_CHECK_INTERVAL`
+(toutes les 60 s tant que la fraîcheur n'est pas vérifiée), et un
+téléchargement complet si la base est vide.
 
-| Cache | TTL | Failures cached |
+| Cache | TTL | Échecs mis en cache |
 | --- | --- | --- |
-| SIRI stop-monitoring | 15 s (`siri.py:40`) | no |
-| SIRI lines-discovery | 3600 s | no |
-| GTFS-RT vehicles, trip updates | 15 s (`config.py:90`) | no |
-| GTFS-RT alerts | 30 s (`config.py:91`) | no |
-| XtraData bikes, car parks | 60 s | yes, `[]` for 60 s |
-| SAEIV `SV_LIGNE_A` | 3600 s | no |
+| SIRI stop-monitoring | 15 s (`siri.py:40`) | non |
+| SIRI lines-discovery | 3600 s | non |
+| GTFS-RT véhicules, trip updates | 15 s (`config.py:90`) | non |
+| GTFS-RT alertes | 30 s (`config.py:91`) | non |
+| XtraData vélos, parkings | 60 s | oui, `[]` pendant 60 s |
+| SAEIV `SV_LIGNE_A` | 3600 s | non |
 
-All caches are in-process, unbounded in size, and not shared between
-instances.
+Tous les caches vivent dans le processus, sans limite de taille, et ne sont
+pas partagés entre instances.
 
-Estimate for N users each calling `next_departures` once a minute on
-distinct stops (2 platforms per stop on average, 6 at worst):
+Estimation pour N utilisateurs appelant chacun `next_departures` une fois par
+minute sur des arrêts distincts (2 quais par arrêt en moyenne, 6 au pire) :
 
-| N | Upstream requests |
+| N | Requêtes amont |
 | --- | --- |
-| 10 | about 22/min |
-| 100 | about 200/min (3.4/s) |
-| 1000 | about 2000/min (33/s), 100/s worst case |
+| 10 | environ 22/min |
+| 100 | environ 200/min (3,4/s) |
+| 1000 | environ 2000/min (33/s), 100/s au pire |
 
-On one popular stop the load caps at about 26/min whatever N is.
+Sur un seul arrêt très fréquenté, la charge plafonne à environ 26/min, quel
+que soit N.
 
-**Action:** cache `feed_status`'s SIRI check-status (`siri.py:377`) and
-`SV_VEHIC_P` (`saeiv.py:251`) for 15 to 30 s.
+**Action :** mettre en cache 15 à 30 s le check-status SIRI de `feed_status`
+(`siri.py:377`) et `SV_VEHIC_P` (`saeiv.py:251`).
 
-## 4. Server hardening
+## 4. Durcissement du serveur
 
-### Blockers
+### Bloquants
 
-1. **No rate limiting.** Nothing in `src/` adds one. fastmcp 4.0.5 ships
-   `RateLimitingMiddleware`, but without `get_client_id` it uses a single
-   global bucket.
-   Fix: per-IP limits at the reverse proxy (Traefik `RateLimit` or nginx
-   `limit_req`), plus the middleware keyed on the client IP from
-   `X-Forwarded-For`. The in-process limiter is what protects the upstream
-   quota, which the proxy cannot see.
-2. **Text parameters have no length bound** (`query`, `stop`, `origin`,
-   `destination`, `near`, `near_stop`, `line`, `direction`). They feed a
-   `LIKE '%…%'` scan (`resolve.py:248`) and one FTS5 prefix term per token
-   (`search.py:277`); a 1 MB argument becomes thousands of terms.
-   Fix: `Field(max_length=100)` on every string parameter.
-3. **Upstream URLs, API key included, are returned to clients.**
-   `str(httpx.HTTPStatusError)` contains the full URL with `apiKey` or
-   `AccountKey`. It is wrapped at `siri.py:210` and `gtfs_rt.py:141`, then
-   returned verbatim at `server.py:1192`, `server.py:1340` and in
-   `feed_status`. `loader.py:146` also logs the HEAD URL. Harmless with
-   today's public key, a leak once a dedicated key is configured through
-   `TBM_API_KEY`.
-   Fix: build error messages from status code and endpoint only, log without
-   the query string, and set `FastMCP(..., mask_error_details=True)`.
-4. **A failed import re-downloads the 19.5 MB feed on every call.** When
-   `_check_feed` raises, `_next_check_at` is never set (`server.py:384`
-   versus `server.py:397`).
-   Fix: set a backoff (about 5 min) in a `try/finally`, with a regression
-   test.
+1. **Aucune limite de débit.** Rien dans `src/` n'en ajoute. fastmcp 4.0.5
+   fournit `RateLimitingMiddleware`, mais sans `get_client_id` il n'utilise
+   qu'un seul compteur global.
+   Correctif : limites par IP au reverse proxy (`RateLimit` de Traefik ou
+   `limit_req` de nginx), plus ce middleware indexé sur l'IP cliente tirée de
+   `X-Forwarded-For`. C'est la limite interne qui protège le quota amont, que
+   le proxy ne voit pas.
+2. **Les paramètres texte n'ont pas de longueur maximale** (`query`, `stop`,
+   `origin`, `destination`, `near`, `near_stop`, `line`, `direction`). Ils
+   alimentent un scan `LIKE '%…%'` (`resolve.py:248`) et un terme préfixe
+   FTS5 par mot (`search.py:277`) ; un argument de 1 Mo devient des milliers
+   de termes.
+   Correctif : `Field(max_length=100)` sur chaque paramètre texte.
+3. **Les URL amont, clé comprise, sont renvoyées au client.**
+   `str(httpx.HTTPStatusError)` contient l'URL complète avec `apiKey` ou
+   `AccountKey`. Elle est enveloppée à `siri.py:210` et `gtfs_rt.py:141`,
+   puis renvoyée telle quelle à `server.py:1192`, `server.py:1340` et dans
+   `feed_status`. `loader.py:146` logue aussi l'URL du HEAD. Sans conséquence
+   avec la clé publique actuelle, une fuite dès qu'une clé dédiée est
+   configurée via `TBM_API_KEY`.
+   Correctif : construire les messages d'erreur à partir du code HTTP et de
+   l'endpoint seulement, loguer sans la query string, et passer
+   `FastMCP(..., mask_error_details=True)`.
+4. **Un import raté retélécharge le flux de 19,5 Mo à chaque appel.** Quand
+   `_check_feed` lève une exception, `_next_check_at` n'est jamais posé
+   (`server.py:384` contre `server.py:397`).
+   Correctif : poser un délai de reprise (environ 5 min) dans un
+   `try/finally`, avec un test de non-régression.
 
-### Needs action
+### À corriger
 
-- **Auth.** One shared token, not revocable per user.
-  `hmac.compare_digest` on `str` raises `TypeError` on a non-ASCII header,
-  hence a 500 (`server.py:180`); compare bytes instead. For a public
-  instance, prefer anonymous access behind rate limiting; move to fastmcp's
-  `JWTVerifier` or an OAuth proxy provider only if callers ever need to be
-  identified. `StaticTokenVerifier` is documented as not for production.
-- **`_engine_lock` is held during the HEAD** (up to 30 s) and during a full
-  import (`server.py:376`), which stalls every tool, real-time ones
-  included. Check the deadline before taking the lock.
-- **The import is not atomic.** The `DELETE` is committed before the
-  inserts (`loader.py:332-335`), so other instances on a shared Postgres
-  serve empty tables meanwhile. Load into shadow tables and swap, or use one
-  transaction.
-- **SQLite runs without WAL or `busy_timeout`.** Fine for one instance; use
-  the supported Postgres backend for more.
-- **Observability.** `/health` is liveness only, by design. Add a `/ready`
-  that checks `feed_meta.imported_at`, per-tool timing, and counters for
-  upstream calls and cache hits. The Dockerfile `HEALTHCHECK` hardcodes port
-  8000 (`Dockerfile:75-76`) and breaks if `INFOTBM_PORT` changes.
+- **Authentification.** Un seul jeton partagé, impossible à révoquer par
+  utilisateur. `hmac.compare_digest` sur des `str` lève `TypeError` sur un
+  en-tête non ASCII, d'où une 500 (`server.py:180`) ; comparer des octets.
+  Pour une instance publique, préférer un accès anonyme derrière une limite
+  de débit ; passer au `JWTVerifier` de fastmcp ou à un fournisseur OAuth
+  seulement s'il faut un jour identifier les appelants.
+  `StaticTokenVerifier` est documenté comme inadapté à la production.
+- **`_engine_lock` est tenu pendant le HEAD** (jusqu'à 30 s) et pendant un
+  import complet (`server.py:376`), ce qui bloque tous les outils, temps réel
+  compris. Vérifier l'échéance avant de prendre le verrou.
+- **L'import n'est pas atomique.** Le `DELETE` est commité avant les
+  insertions (`loader.py:332-335`) : les autres instances sur un Postgres
+  partagé servent des tables vides pendant ce temps. Charger dans des tables
+  fantômes puis basculer, ou tout faire dans une transaction.
+- **SQLite tourne sans WAL ni `busy_timeout`.** Suffisant pour une instance ;
+  au-delà, utiliser le backend Postgres déjà supporté.
+- **Observabilité.** `/health` ne teste que la vivacité, c'est voulu. Il
+  manque un `/ready` qui vérifie `feed_meta.imported_at`, un chronométrage
+  par outil, et des compteurs d'appels amont et de hits de cache. Le
+  `HEALTHCHECK` du Dockerfile code le port 8000 en dur (`Dockerfile:75-76`)
+  et casse si `INFOTBM_PORT` change.
 
-### Already fine
+### Déjà correct
 
-- `plan_trip` is bounded: 2 h search window, one next-day retry at most.
-- `limit`, `radius_m` and `direction` have numeric bounds.
-- SQL is Core or bound `text()`, `normalize_name` strips `%`, `_` and FTS
-  operators, and no URL is ever built from user input: no injection, no SSRF.
-- No tool argument can trigger an import outside the `get_engine` schedule.
-- The image runs as non-root uid 10001 with a `/data` volume.
+- `plan_trip` est borné : fenêtre de recherche de 2 h, au plus un report au
+  lendemain.
+- `limit`, `radius_m` et `direction` ont des bornes numériques.
+- Le SQL passe par Core ou des `text()` paramétrés, `normalize_name` retire
+  `%`, `_` et les opérateurs FTS, et aucune URL n'est construite à partir
+  d'une saisie utilisateur : ni injection, ni SSRF.
+- Aucun argument d'outil ne peut déclencher un import hors du calendrier de
+  `get_engine`.
+- L'image tourne en non-root (uid 10001) avec un volume `/data`.
 
-## 5. Naming (needs action)
+## 5. Nom (action requise)
 
-infotbm.com is TBM's official site, published by KB2M (ART decision above).
-A public service called "infotbm" reads as official. Whether "TBM" is a
-registered mark was not checked against the INPI marks register.
+infotbm.com est le site officiel de TBM, édité par KB2M (décision ART
+ci-dessus). Un service public nommé « infotbm » passera pour officiel. Le
+dépôt de la marque « TBM » n'a pas été vérifié dans le registre des marques
+de l'INPI.
 
-**Action:** give the public endpoint a neutral name (for example
-`bordeaux-transit-mcp`) and state that it is not affiliated with TBM or
-Keolis. Renaming the PyPI package itself would be a breaking change and is
-not required for this.
+**Action :** donner à l'endpoint public un nom neutre (par exemple
+`bordeaux-transit-mcp`) et indiquer qu'il n'est pas affilié à TBM ni à
+Keolis. Renommer le paquet PyPI serait un changement cassant et n'est pas
+nécessaire pour ça.
 
-## Go/no-go checklist
+## Checklist go/no-go
 
-Blockers, in order:
+Bloquants, dans l'ordre :
 
-1. Strip URLs and keys from error messages and logs; enable
+1. Retirer URL et clés des messages d'erreur et des logs ; activer
    `mask_error_details`.
-2. Back off after a failed import.
-3. `max_length` on every text parameter.
-4. Per-IP rate limiting at the proxy and in-process.
-5. Drop the personal XtraData token in public mode; serve bikes and car
-   parks from the keyless GBFS and Opendatasoft sources.
+2. Délai de reprise après un import raté.
+3. `max_length` sur chaque paramètre texte.
+4. Limite de débit par IP, au proxy et dans le processus.
+5. Ne plus utiliser la clé XtraData personnelle en mode public ; servir vélos
+   et parkings depuis les sources GBFS et Opendatasoft sans clé.
 
-Before or shortly after launch:
+Avant ou juste après l'ouverture :
 
-6. Ask KB2M for a dedicated key and a documented ceiling.
-7. Licence Ouverte v1.0 and ODbL attribution in the README and
-   `feed_status`.
-8. Neutral public name and a non-affiliation notice.
-9. Non-blocking freshness check and atomic import (required before running
-   more than one instance).
-10. `/ready`, metrics, caches for `feed_status` and `SV_VEHIC_P`.
+6. Demander à KB2M une clé dédiée et un plafond documenté.
+7. Attribution Licence Ouverte v1.0 et ODbL dans le README et `feed_status`.
+8. Nom public neutre et mention de non-affiliation.
+9. Vérification de fraîcheur non bloquante et import atomique (obligatoire
+   avant de lancer plusieurs instances).
+10. `/ready`, métriques, caches pour `feed_status` et `SV_VEHIC_P`.
 
-## Open questions
+## Questions ouvertes
 
-- Actual rate limit on the shared Mecatran key.
-- Whether a personal XtraData key may back a public service.
-- Anonymous Opendatasoft quota on opendata.bordeaux-metropole.fr.
-- INPI status of the "TBM" mark and any brand-use clause in infotbm.com's
-  legal notice.
+- Limite réelle de la clé Mecatran partagée.
+- Une clé XtraData personnelle peut-elle servir un service public ?
+- Quota Opendatasoft anonyme sur opendata.bordeaux-metropole.fr.
+- Statut INPI de la marque « TBM » et éventuelle clause d'usage de la marque
+  dans les mentions légales d'infotbm.com.
