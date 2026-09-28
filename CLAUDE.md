@@ -434,10 +434,12 @@ calendar.
 
 ## Conventions
 
-- **`README.md` is written in French**, unlike every other document here. It is
-  the user-facing page of a Bordeaux public transport server, and its readers are
-  French. Keep it French: code, comments, docstrings, commits and this file stay
-  English. Do not "fix" the README back to English.
+- **All documentation is written in French.** This repo serves a French public
+  transport network and its readers are French, so `README.md` and everything
+  under `docs/` are French, and any new document is written in French. The
+  code is not: identifiers, comments, docstrings, tool descriptions and tool
+  output, commit messages (hence the generated `CHANGELOG.md`) and this file
+  stay English. Do not "fix" a document back to English.
 - Python 3.12+ syntax, `from __future__ import annotations` everywhere.
 - `ruff check` is the gate; **do not run `ruff format`**. The codebase has never
   been formatted with it and doing so now rewrites 11 files for nothing. Match
