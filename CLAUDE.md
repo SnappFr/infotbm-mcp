@@ -100,6 +100,51 @@ Commit messages are the changelog. A commit whose type is unknown to
 [cliff.toml](cliff.toml) is silently dropped from it, and `chore:` / `style:`
 are dropped on purpose, so anything a reader should see needs a real type.
 
+### Docker
+
+The image is built from the repo root [Dockerfile](Dockerfile) by
+[.github/workflows/docker.yml](.github/workflows/docker.yml), on every push to
+`main` and every `vX.Y.Z` tag, and pushed to **both**
+`docker.io/obeoneorg/infotbm-mcp` and `ghcr.io/obeone/infotbm-mcp`: `latest`
+follows `main`, and `X.Y.Z` / `X.Y` / `X` follow the tag, the same numbering
+`release.yml` already uses. Two registries, not one, because Docker Hub is
+where most `docker pull`s land by habit and GHCR is where the rest of this
+project's CI already lives; keeping both means neither becomes a silent single
+point of failure. Publishing needs one secret the maintainer creates by hand,
+`DOCKERHUB_TOKEN` (a Docker Hub access token scoped to write on the
+`obeoneorg` namespace, never the account password), plus an optional
+`DOCKERHUB_USERNAME` repository *variable* (plain text, not a secret) if the
+account name ever needs to differ from the `obeone` fallback baked into the
+workflow.
+
+The version reported inside the image (`infotbm_mcp.__version__`) comes from
+the `VERSION` build-arg, exported as `SETUPTOOLS_SCM_PRETEND_VERSION`: `.git`
+is excluded from the build context (see `.dockerignore`), so hatch-vcs has
+nothing to derive a tag from on its own, and the workflow computes `VERSION`
+itself (the tag with its `v` stripped, or a PEP 440 dev string for `main`) and
+passes it in. See the Dockerfile's own top-of-file comment for why this is the
+generic `SETUPTOOLS_SCM_PRETEND_VERSION` and not the project-scoped
+`_FOR_INFOTBM_MCP` variant.
+
+The Dockerfile itself follows a fixed shape, so a change to it should keep
+matching it rather than drifting away: multi-stage with `uv`, `uv sync
+--frozen --no-dev` (never `--locked`, so uv.lock can never be rewritten
+mid-build, mirroring the `uv run --frozen` rule above), a non-root runtime
+user, `/data` declared a `VOLUME` for `INFOTBM_CACHE_DIR` (the GTFS download
+and SQLite cache; without it every container start re-downloads and
+re-imports the feed), HTTP as the default transport, and
+`ENTRYPOINT ["infotbm-mcp"]` (not `CMD`) so `docker run image --transport
+stdio` still reaches the binary instead of replacing it. Any new runtime env
+var this project gains must be documented in the README's Docker section, not
+just in `config.py`.
+
+README.md doubles as the Docker Hub repository description: the same workflow
+push, on `main` only, rewrites it there with one line linking back to this
+GitHub repo prepended (Docker Hub does not know this repo exists otherwise).
+Docker Hub does not render Mermaid, so the architecture diagram shows as a
+plain code block there, and README's relative links (e.g. `LICENSE`) do not
+resolve off-repo; both are accepted, not a bug to fix on the Docker Hub side.
+
 ## Architecture
 
 Layering is strict and one-directional. Respect it:

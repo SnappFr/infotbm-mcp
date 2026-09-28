@@ -231,22 +231,41 @@ sans toucher au cache GTFS ni au réseau.
 
 ### Déploiement Docker
 
-Une image est fournie pour ce même transport HTTP :
+Une image publiée est prête à l'emploi pour ce même transport HTTP :
+
+```bash
+docker run -p 8000:8000 -e INFOTBM_HTTP_TOKEN=... -v infotbm-cache:/data obeoneorg/infotbm-mcp:latest
+```
+
+`latest` suit `main` ; une version figée suit les tags `vX.Y.Z` du projet et
+existe en trois précisions, `1.2.3`, `1.2` et `1`. La même image est aussi
+publiée sur `ghcr.io/obeone/infotbm-mcp` (mêmes tags), pour qui préfère GHCR à
+Docker Hub. Pour un client MCP en stdio plutôt qu'en HTTP, la même image
+fonctionne en remplaçant l'entrée du conteneur :
+
+```bash
+docker run -i obeoneorg/infotbm-mcp:latest --transport stdio
+```
+
+Le `Dockerfile` fixe par défaut `INFOTBM_TRANSPORT=http`, `INFOTBM_HOST=0.0.0.0`
+et `INFOTBM_CACHE_DIR=/data` (à monter en volume pour garder l'archive GTFS et
+le cache SQLite d'un redémarrage à l'autre) ; le conteneur tourne sous un
+utilisateur non root et expose `HEALTHCHECK` sur `/health`. Les autres
+variables du tableau ci-dessous (`DATABASE_URL`, `BM_API_TOKEN`,
+`INFOTBM_HTTP_TOKEN`...) se passent pareil, en `-e`.
+
+Pour construire l'image soi-même plutôt que d'utiliser celle déjà publiée :
 
 ```bash
 docker build -t infotbm-mcp .
 docker run -p 8000:8000 -e INFOTBM_HTTP_TOKEN=... -v infotbm-cache:/data infotbm-mcp
 ```
 
-Le `Dockerfile` fixe par défaut `INFOTBM_TRANSPORT=http`, `INFOTBM_HOST=0.0.0.0`
-et `INFOTBM_CACHE_DIR=/data` (à monter en volume pour garder l'archive GTFS et
-le cache SQLite d'un redémarrage à l'autre) ; le conteneur tourne sous un
-utilisateur non root et expose `HEALTHCHECK` sur `/health`. La version du
-paquet vient du tag git (`hatch-vcs`, voir CLAUDE.md) : un `docker build .`
-sans tag accessible retombe sur `0.0.0`, et un pipeline de release peut
-passer le vrai numéro avec `--build-arg VERSION=1.2.3`. `compose.yaml`
-fournit un exemple complet (volume nommé, health check, `INFOTBM_HTTP_TOKEN`
-lu depuis l'environnement de l'hôte) :
+La version du paquet vient du tag git (`hatch-vcs`, voir CLAUDE.md) : un
+`docker build .` sans tag accessible retombe sur `0.0.0`, et un pipeline de
+release peut passer le vrai numéro avec `--build-arg VERSION=1.2.3`.
+`compose.yaml` fournit un exemple complet (volume nommé, health check,
+`INFOTBM_HTTP_TOKEN` lu depuis l'environnement de l'hôte) :
 
 ```bash
 INFOTBM_HTTP_TOKEN=$(openssl rand -hex 32) docker compose up --build
