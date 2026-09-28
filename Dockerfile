@@ -10,9 +10,14 @@
 # SETUPTOOLS_SCM_PRETEND_VERSION (the mechanism hatch-vcs delegates to)
 # lets a release pipeline pass the real tag in instead, e.g.:
 #   docker build --build-arg VERSION=1.2.3 .
+# This is the generic, unscoped variable, not the project-scoped
+# SETUPTOOLS_SCM_PRETEND_VERSION_FOR_INFOTBM_MCP: hatch-vcs calls
+# setuptools_scm.get_version() without a dist_name, so the scoped form is
+# never read and silently falls back to fallback_version instead (verified
+# against this uv.lock's setuptools-scm).
 FROM python:3.12-slim AS builder
 
-ARG VERSION
+ARG VERSION=0.0.0
 ENV SETUPTOOLS_SCM_PRETEND_VERSION=${VERSION}
 
 # uv is pinned like any other dependency; a floating tag would defeat the
@@ -22,24 +27,28 @@ COPY --from=ghcr.io/astral-sh/uv:0.12.19 /uv /uvx /bin/
 WORKDIR /app
 
 # Dependencies first, in their own cache-friendly layer: this re-runs only
-# when uv.lock or pyproject.toml change, not on every source edit.
+# when uv.lock or pyproject.toml change, not on every source edit. `--frozen`
+# rather than `--locked`: the lockfile is trusted as-is, matching the
+# `uv run --frozen` convention everywhere else in this project (CLAUDE.md),
+# so uv never has reason to touch uv.lock mid-build.
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=uv.lock,target=uv.lock \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
     --mount=type=bind,source=README.md,target=README.md \
-    uv sync --locked --no-install-project --no-editable --no-dev
+    uv sync --frozen --no-install-project --no-editable --no-dev
 
 # Now the project itself. VERSION/SETUPTOOLS_SCM_PRETEND_VERSION must be set
 # before this step, since it is where hatch-vcs actually resolves a version.
 COPY . .
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-editable --no-dev
+    uv sync --frozen --no-editable --no-dev
 
 # --- Runtime stage --------------------------------------------------------
 FROM python:3.12-slim
 
 LABEL org.opencontainers.image.source="https://github.com/obeone/infotbm-mcp" \
-      org.opencontainers.image.description="MCP server for Bordeaux Métropole public transport (TBM)"
+      org.opencontainers.image.description="MCP server for Bordeaux Métropole public transport (TBM)" \
+      org.opencontainers.image.licenses="MIT"
 
 # Created before the --chown below: that flag resolves "app" against this
 # stage's own /etc/passwd, and a fresh stage does not inherit the builder's
@@ -75,6 +84,9 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
   CMD python -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=2).read()"
 
-# Exec form: the shell form would make /bin/sh PID 1 and swallow SIGTERM,
-# turning every `docker stop` into a 10-second wait for SIGKILL.
-CMD ["infotbm-mcp"]
+# ENTRYPOINT, not CMD: `docker run image --transport stdio` then appends to
+# it (`infotbm-mcp --transport stdio`) instead of replacing it outright, which
+# is what a CMD-only image would do, leaving `--transport` as the attempted
+# command. Exec form: the shell form would make /bin/sh PID 1 and swallow
+# SIGTERM, turning every `docker stop` into a 10-second wait for SIGKILL.
+ENTRYPOINT ["infotbm-mcp"]

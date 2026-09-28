@@ -1,0 +1,143 @@
+# Build the container image and push it to GHCR and Docker Hub.
+#
+# `latest` tracks `main`; `X.Y.Z` / `X.Y` / `X` track `vX.Y.Z` tags, mirroring
+# how release.yml numbers a release (see CLAUDE.md's "Docker" convention).
+# Note that release.yml pushes a changelog commit to `main` right after a tag
+# is published, which retriggers this workflow's `latest` build on that same
+# commit's parent code a second time; that is expected and harmless, not a
+# bug to fix.
+name: Docker
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-and-push:
+    name: Build and push
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # `.git` is excluded from the build context (see .dockerignore), so
+      # hatch-vcs cannot derive a version inside the image on its own; the
+      # Dockerfile instead takes it as the VERSION build-arg (see its
+      # top-of-file comment for exactly which env var that becomes and why).
+      # For a tag, that is the tag itself with its leading `v` stripped. For
+      # `main`/workflow_dispatch, it is a PEP 440 dev version: hatch-vcs (via
+      # setuptools-scm) only accepts a pretend version that parses as PEP 440,
+      # and a bare commit SHA does not.
+      - name: Compute the image version
+        id: version
+        run: |
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            short_sha="$(git rev-parse --short HEAD)"
+            version="0.0.0.dev${{ github.run_number }}+g${short_sha}"
+          fi
+          echo "Image version: $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # DOCKERHUB_USERNAME is a plain repository *variable* (Settings > Secrets
+      # and variables > Actions > Variables), not a secret: it is just the
+      # account name and defaults to the maintainer's handle if unset.
+      # DOCKERHUB_TOKEN is the one secret to create: a Docker Hub access token
+      # (Account Settings > Security > Access Tokens) with read, write AND
+      # delete scope on the `obeoneorg` namespace, never the account password.
+      # Delete is not for the image push: peter-evans/dockerhub-description
+      # below documents that the description endpoint refuses a token without
+      # it.
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME || 'obeone' }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Compute image metadata (tags, labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: |
+            ghcr.io/${{ github.repository }}
+            docker.io/obeoneorg/infotbm-mcp
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+            type=sha
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # The Docker Hub "Overview" only makes sense per-repository, not
+      # per-tag, so this runs once per push to main rather than on every tag.
+      # Docker Hub renders plain Markdown but not Mermaid, so the architecture
+      # diagram in README.md shows there as a fenced code block, and relative
+      # links (e.g. to LICENSE) do not resolve off-repo; both are accepted,
+      # not worked around.
+      - name: Build the Docker Hub description
+        if: github.ref == 'refs/heads/main'
+        run: |
+          {
+            echo "Source and issues: https://github.com/obeone/infotbm-mcp"
+            echo
+            cat README.md
+          } > "${RUNNER_TEMP}/dockerhub-readme.md"
+
+      # The GitHub description goes through env rather than being interpolated
+      # into the script: a quote or a backtick in it would otherwise be parsed
+      # by bash.
+      - name: Determine the short description
+        if: github.ref == 'refs/heads/main'
+        id: short_desc
+        env:
+          REPO_DESCRIPTION: ${{ github.event.repository.description }}
+        run: |
+          desc="$REPO_DESCRIPTION"
+          if [[ -z "$desc" ]]; then
+            desc="$(grep -m1 '^description = ' pyproject.toml | sed -E 's/^description = "(.*)"$/\1/')"
+          fi
+          echo "value=$desc" >> "$GITHUB_OUTPUT"
+
+      # Same account and token as the login step above; this is the step that
+      # needs the delete scope on the token. short-description is capped at
+      # 100 bytes by Docker Hub, the action truncates with a warning.
+      - name: Publish the Docker Hub description
+        if: github.ref == 'refs/heads/main'
+        uses: peter-evans/dockerhub-description@v4
+        with:
+          repository: obeoneorg/infotbm-mcp
+          username: ${{ vars.DOCKERHUB_USERNAME || 'obeone' }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          readme-filepath: ${{ runner.temp }}/dockerhub-readme.md
+          short-description: ${{ steps.short_desc.outputs.value }}

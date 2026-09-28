@@ -60,23 +60,14 @@ git tag -a v0.3.0 -m "v0.3.0" && git push origin v0.3.0
 ```
 
 [.github/workflows/release.yml](.github/workflows/release.yml) takes it from
-there, in three jobs: `release` regenerates `CHANGELOG.md` from the
-Conventional Commits history with `git-cliff`, pushes it back to `main`, and
-publishes the GitHub Release with the section for that one version as its
-body; `build` checks out the exact tag (not `main`, which the changelog commit
-may have moved past) and runs `uv build`, failing if `hatch-vcs` resolves a
-dev version instead of the tag; `publish` uploads the built sdist and wheel to
-PyPI over OIDC trusted publishing (environment `pypi`, no stored API token),
-with `skip-existing: true` so re-running the workflow on an already-published
-tag is a no-op there instead of an upload error.
-
-Trusted publishing needs a one-time manual step on pypi.org before the first
-release can succeed: add a Trusted Publisher for owner `obeone`, repo
-`infotbm-mcp`, workflow `release.yml`, environment `pypi`, and create that
-`pypi` environment under this repo's GitHub Settings. Until that exists, the
-`publish` job's OIDC exchange is rejected even though `release` and `build`
-succeeded. Once it is in place, `uvx infotbm-mcp` and
-`claude mcp add infotbm -- uvx infotbm-mcp` work without cloning.
+there: its one `release` job regenerates `CHANGELOG.md` from the Conventional
+Commits history with `git-cliff`, pushes it back to `main`, and publishes the
+GitHub Release with the section for that one version as its body. There is no
+PyPI package and nothing to publish there. The same tag push also triggers
+[.github/workflows/docker.yml](.github/workflows/docker.yml), which builds the
+container image for that tag (see "Docker" below); the two workflows run
+independently, so a release with a Docker build failure still gets its
+changelog and GitHub Release.
 
 `tag_regex` in `pyproject.toml` and the tag-shape check in `release.yml`
 accept pre-release suffixes too: `vX.Y.Z-rc1` or `vX.Y.Zrc1` (also `a`/`b`),
@@ -108,6 +99,52 @@ breaking change, not a refactor.
 Commit messages are the changelog. A commit whose type is unknown to
 [cliff.toml](cliff.toml) is silently dropped from it, and `chore:` / `style:`
 are dropped on purpose, so anything a reader should see needs a real type.
+
+### Docker
+
+The image is built from the repo root [Dockerfile](Dockerfile) by
+[.github/workflows/docker.yml](.github/workflows/docker.yml), on every push to
+`main` and every `vX.Y.Z` tag, and pushed to **both**
+`docker.io/obeoneorg/infotbm-mcp` and `ghcr.io/obeone/infotbm-mcp`: `latest`
+follows `main`, and `X.Y.Z` / `X.Y` / `X` follow the tag, the same numbering
+`release.yml` already uses. Two registries, not one, because Docker Hub is
+where most `docker pull`s land by habit and GHCR is where the rest of this
+project's CI already lives; keeping both means neither becomes a silent single
+point of failure. Publishing needs one secret the maintainer creates by hand,
+`DOCKERHUB_TOKEN` (a Docker Hub access token with read, write and delete
+scope on the `obeoneorg` namespace, never the account password; delete is
+what the description upload below requires), plus an optional
+`DOCKERHUB_USERNAME` repository *variable* (plain text, not a secret) if the
+account name ever needs to differ from the `obeone` fallback baked into the
+workflow.
+
+The version reported inside the image (`infotbm_mcp.__version__`) comes from
+the `VERSION` build-arg, exported as `SETUPTOOLS_SCM_PRETEND_VERSION`: `.git`
+is excluded from the build context (see `.dockerignore`), so hatch-vcs has
+nothing to derive a tag from on its own, and the workflow computes `VERSION`
+itself (the tag with its `v` stripped, or a PEP 440 dev string for `main`) and
+passes it in. See the Dockerfile's own top-of-file comment for why this is the
+generic `SETUPTOOLS_SCM_PRETEND_VERSION` and not the project-scoped
+`_FOR_INFOTBM_MCP` variant.
+
+The Dockerfile itself follows a fixed shape, so a change to it should keep
+matching it rather than drifting away: multi-stage with `uv`, `uv sync
+--frozen --no-dev` (never `--locked`, so uv.lock can never be rewritten
+mid-build, mirroring the `uv run --frozen` rule above), a non-root runtime
+user, `/data` declared a `VOLUME` for `INFOTBM_CACHE_DIR` (the GTFS download
+and SQLite cache; without it every container start re-downloads and
+re-imports the feed), HTTP as the default transport, and
+`ENTRYPOINT ["infotbm-mcp"]` (not `CMD`) so `docker run image --transport
+stdio` still reaches the binary instead of replacing it. Any new runtime env
+var this project gains must be documented in the README's Docker section, not
+just in `config.py`.
+
+README.md doubles as the Docker Hub repository description: the same workflow
+push, on `main` only, rewrites it there with one line linking back to this
+GitHub repo prepended (Docker Hub does not know this repo exists otherwise).
+Docker Hub does not render Mermaid, so the architecture diagram shows as a
+plain code block there, and README's relative links (e.g. `LICENSE`) do not
+resolve off-repo; both are accepted, not a bug to fix on the Docker Hub side.
 
 ## Architecture
 
