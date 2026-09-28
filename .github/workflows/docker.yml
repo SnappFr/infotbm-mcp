@@ -12,6 +12,18 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  # A pull request only builds and smoke-tests the image, it never logs in or
+  # pushes: an image that cannot start should fail review, not ship as
+  # `latest` first.
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - pyproject.toml
+      - uv.lock
+      - .python-version
+      - src/**
+      - .github/workflows/docker.yml
   workflow_dispatch:
 
 permissions:
@@ -50,7 +62,59 @@ jobs:
 
       - uses: docker/setup-buildx-action@v3
 
+      # Native amd64 only, loaded into the runner's daemon so it can be run;
+      # the multi-arch push below reuses the same layer cache. This is the
+      # check that would have caught a venv whose interpreter symlink pointed
+      # outside the runtime stage: every linter passed on that image.
+      - name: Build the image for smoke testing
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: infotbm-mcp:smoke
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+          cache-from: type=gha
+
+      - name: Smoke test the image
+        run: |
+          set -euo pipefail
+          docker run --rm infotbm-mcp:smoke --help
+
+          # http (the default): the image's own HEALTHCHECK must report
+          # healthy. The first probe only fires after --interval (30 s).
+          cid="$(docker run -d infotbm-mcp:smoke)"
+          status=starting
+          for _ in $(seq 90); do
+            status="$(docker inspect -f '{{.State.Health.Status}}' "$cid")"
+            [[ "$status" == starting ]] || break
+            sleep 1
+          done
+          if [[ "$status" != healthy ]]; then
+            docker logs "$cid"
+            echo "::error::http container is '$status', expected healthy"
+            exit 1
+          fi
+          docker rm -f "$cid" >/dev/null
+
+          # stdio runs as PID 1: SIGTERM must end it (exit 143), not leave
+          # docker stop to fall back on SIGKILL (exit 137).
+          cid="$(docker run -d -i infotbm-mcp:smoke --transport stdio)"
+          for _ in $(seq 60); do
+            docker logs "$cid" 2>&1 | grep -q "starting infotbm MCP server" && break
+            sleep 1
+          done
+          docker stop -t 20 "$cid" >/dev/null
+          code="$(docker inspect -f '{{.State.ExitCode}}' "$cid")"
+          docker rm "$cid" >/dev/null
+          if [[ "$code" != 143 ]]; then
+            echo "::error::stdio container exited $code on SIGTERM, expected 143"
+            exit 1
+          fi
+
       - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -67,6 +131,7 @@ jobs:
       # below documents that the description endpoint refuses a token without
       # it.
       - name: Log in to Docker Hub
+        if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           username: ${{ vars.DOCKERHUB_USERNAME || 'obeone' }}
@@ -87,6 +152,7 @@ jobs:
             type=sha
 
       - name: Build and push
+        if: github.event_name != 'pull_request'
         uses: docker/build-push-action@v6
         with:
           context: .

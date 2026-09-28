@@ -20,6 +20,20 @@ FROM python:3.12-slim AS builder
 ARG VERSION=0.0.0
 ENV SETUPTOOLS_SCM_PRETEND_VERSION=${VERSION}
 
+# Pin uv to the base image's own interpreter. The repo's `.python-version`
+# (3.13, a developer default) enters the context with `COPY . .`, and without
+# these uv would download a managed 3.13 into /root/.local and rebuild the venv
+# on it: that interpreter never reaches the runtime stage, leaving a venv whose
+# `bin/python` symlink points at nothing. requires-python (>=3.12) is what the
+# image must satisfy, not the developer pin.
+# UV_COMPILE_BYTECODE: the runtime user cannot write into the venv, so
+# precompile here instead of recompiling every module on every cold start.
+# UV_LINK_MODE=copy: the cache mount is another filesystem, hardlinks fail.
+ENV UV_PYTHON=/usr/local/bin/python3 \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy
+
 # uv is pinned like any other dependency; a floating tag would defeat the
 # point of pinning everything else in uv.lock.
 COPY --from=ghcr.io/astral-sh/uv:0.12.19 /uv /uvx /bin/
@@ -50,16 +64,16 @@ LABEL org.opencontainers.image.source="https://github.com/obeone/infotbm-mcp" \
       org.opencontainers.image.description="MCP server for Bordeaux Métropole public transport (TBM)" \
       org.opencontainers.image.licenses="MIT"
 
-# Created before the --chown below: that flag resolves "app" against this
-# stage's own /etc/passwd, and a fresh stage does not inherit the builder's
-# user table. UID/GID above 10000 avoids colliding with a real account once
-# /data is bind-mounted from the host.
+# UID/GID above 10000 avoids colliding with a real account once /data is
+# bind-mounted from the host.
 RUN groupadd -r -g 10001 app && useradd -r -u 10001 -g app app
 
 WORKDIR /app
 # Only the prebuilt virtual environment crosses the stage boundary, so the
 # runtime image carries no source checkout, no build tools and no uv itself.
-COPY --from=builder --chown=app:app /app/.venv /app/.venv
+# Left owned by root on purpose: the server has no reason to rewrite its own
+# code or dependencies at runtime, and a compromised process should not either.
+COPY --from=builder /app/.venv /app/.venv
 
 # /data is the GTFS download and SQLite cache (see config._default_cache_dir);
 # declaring it a volume keeps a rebuild from throwing away an already-imported
@@ -81,8 +95,13 @@ EXPOSE 8000
 # urllib.request.urlopen raises on a non-2xx status, so a plain call is
 # already a pass/fail check; no separate status inspection needed. curl is
 # not shipped in python:3.12-slim, which is why this uses the stdlib instead.
-HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-  CMD python -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=2).read()"
+# The port follows INFOTBM_PORT (a --port flag cannot be seen from here, so
+# change the port through the env var). In stdio mode there is no HTTP
+# endpoint to probe, whether stdio was chosen by env var or by a
+# `--transport stdio` argument (visible in PID 1's command line), so the check
+# passes instead of flagging every stdio container unhealthy.
+HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 \
+  CMD python -c "import os, urllib.request as u; stdio = os.environ.get('INFOTBM_TRANSPORT') == 'stdio' or b'stdio' in open('/proc/1/cmdline', 'rb').read(); stdio or u.urlopen('http://127.0.0.1:%s/health' % os.environ.get('INFOTBM_PORT', '8000'), timeout=2).read()"
 
 # ENTRYPOINT, not CMD: `docker run image --transport stdio` then appends to
 # it (`infotbm-mcp --transport stdio`) instead of replacing it outright, which

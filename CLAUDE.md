@@ -118,6 +118,14 @@ what the description upload below requires), plus an optional
 account name ever needs to differ from the `obeone` fallback baked into the
 workflow.
 
+Every run, and every pull request touching the image's inputs, first builds an
+amd64 image and smoke-tests it before anything is pushed: `--help` must run,
+the http container must turn `healthy`, and a stdio container must exit 143
+on `docker stop`. Pull requests stop there, with no login and no push. Linters
+and `docker build --check` do not replace this: they all passed on an image
+whose venv interpreter did not exist in the runtime stage (the builder must
+keep uv on the base image's Python, never the repo's `.python-version`).
+
 The version reported inside the image (`infotbm_mcp.__version__`) comes from
 the `VERSION` build-arg, exported as `SETUPTOOLS_SCM_PRETEND_VERSION`: `.git`
 is excluded from the build context (see `.dockerignore`), so hatch-vcs has

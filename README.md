@@ -250,9 +250,12 @@ docker run -i obeoneorg/infotbm-mcp:latest --transport stdio
 Le `Dockerfile` fixe par défaut `INFOTBM_TRANSPORT=http`, `INFOTBM_HOST=0.0.0.0`
 et `INFOTBM_CACHE_DIR=/data` (à monter en volume pour garder l'archive GTFS et
 le cache SQLite d'un redémarrage à l'autre) ; le conteneur tourne sous un
-utilisateur non root et expose `HEALTHCHECK` sur `/health`. Les autres
+utilisateur non root et expose `HEALTHCHECK` sur `/health`. Pour changer de
+port dans le conteneur, passez par `-e INFOTBM_PORT=...` plutôt que par
+`--port` : le healthcheck lit la variable, pas les arguments. Les autres
 variables du tableau ci-dessous (`DATABASE_URL`, `BM_API_TOKEN`,
-`INFOTBM_HTTP_TOKEN`...) se passent pareil, en `-e`.
+`INFOTBM_HTTP_TOKEN`...) se passent pareil, en `-e`. Prévoyez environ 1 Go de
+mémoire : le premier import GTFS monte à un peu plus de 600 Mo.
 
 Pour construire l'image soi-même plutôt que d'utiliser celle déjà publiée :
 
