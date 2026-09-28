@@ -35,14 +35,22 @@ géré avec [uv](https://docs.astral.sh/uv/).
 
 ## ⚡ Démarrage rapide
 
+Il n'y a pas de paquet sur PyPI : le dépôt se clone, ou l'image Docker se
+lance directement.
+
 ```bash
-claude mcp add infotbm -- uvx infotbm-mcp
+git clone https://github.com/obeone/infotbm-mcp.git
+cd infotbm-mcp
+uv sync
+claude mcp add infotbm -- uv --directory "$PWD" run infotbm-mcp
 ```
 
-Ça suppose que `infotbm-mcp` soit déjà publié sur PyPI. Si ce n'est pas
-encore le cas (ou si vous préférez travailler sur une copie locale), la
-section Installation plus bas détaille la variante en clonant le dépôt, qui
-fonctionne dans tous les cas.
+Ou, sans rien cloner, via l'image Docker publiée (voir la section
+Installation plus bas pour le détail et le transport HTTP) :
+
+```bash
+docker run -p 8000:8000 -v infotbm-cache:/data obeoneorg/infotbm-mcp:latest
+```
 
 C'est toute l'installation : pas de clé à demander, pas de base à
 provisionner. Il ne reste qu'à demander à votre assistant « quand passe le

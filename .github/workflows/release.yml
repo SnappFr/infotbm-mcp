@@ -5,9 +5,10 @@
 #
 #   git tag -a v0.3.0 -m "v0.3.0" && git push origin v0.3.0
 #
-# This workflow then regenerates CHANGELOG.md from the Conventional Commits
+# This workflow regenerates CHANGELOG.md from the Conventional Commits
 # history, pushes it back to main, and publishes the GitHub Release whose body
-# is the section for that one version.
+# is the section for that one version. There is no PyPI package: the same tag
+# push also triggers docker.yml, which builds and pushes the container image.
 name: Release
 
 on:
@@ -102,80 +103,3 @@ jobs:
           # A tag carrying a pre-release suffix (v1.0.0rc1, v1.0.0-rc1) is
           # flagged as such; the "Check the tag shape" step decided which.
           prerelease: ${{ steps.tag.outputs.prerelease == 'true' }}
-
-  build:
-    name: Build distribution
-    needs: release
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-
-    steps:
-      # Checked out at the tag itself, not at main: the `release` job may have
-      # just pushed a changelog commit past it, and hatch-vcs would then derive
-      # a `.devN` version from that extra commit instead of the exact tag.
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref_name }}
-          fetch-depth: 0
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          enable-cache: true
-
-      - name: Build sdist and wheel
-        run: uv build
-
-      - name: Verify the built version is an exact release, not a dev build
-        run: |
-          version="$(uv run --frozen python -c 'import infotbm_mcp; print(infotbm_mcp.__version__)')"
-          echo "Built version: $version"
-          if [[ "$version" == *dev* ]]; then
-            echo "::error::hatch-vcs resolved a dev version ($version) instead of" \
-                 "the tagged release. The checkout was not exactly at the tag."
-            exit 1
-          fi
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dist
-          path: dist/
-          if-no-files-found: error
-
-  publish:
-    name: Publish to PyPI
-    needs: build
-    runs-on: ubuntu-latest
-    # Manual one-time setup, on pypi.org, before the first release can succeed:
-    #   1. Sign in as the project owner and open
-    #      https://pypi.org/manage/account/publishing/ (or, once the project
-    #      exists there, its "Publishing" settings page).
-    #   2. Add a new Trusted Publisher with:
-    #        Owner:      obeone
-    #      Repository:   infotbm-mcp
-    #        Workflow:   release.yml
-    #      Environment:  pypi
-    #   3. Also create a "pypi" environment under this GitHub repo's
-    #      Settings > Environments (no secrets needed there; the environment
-    #      name alone is what PyPI's Trusted Publisher config matches against).
-    # Until that Trusted Publisher exists, this job's OIDC exchange with PyPI
-    # is rejected and the first release fails here even though build/release
-    # succeeded above. Re-running the workflow on the same tag afterwards is
-    # safe: the changelog commit is skipped when nothing changed, the GitHub
-    # Release for the tag is updated in place, and skip-existing below turns
-    # files PyPI already holds into a no-op instead of an upload error.
-    environment: pypi
-    permissions:
-      id-token: write
-
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: dist
-          path: dist/
-
-      - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          skip-existing: true

@@ -60,23 +60,14 @@ git tag -a v0.3.0 -m "v0.3.0" && git push origin v0.3.0
 ```
 
 [.github/workflows/release.yml](.github/workflows/release.yml) takes it from
-there, in three jobs: `release` regenerates `CHANGELOG.md` from the
-Conventional Commits history with `git-cliff`, pushes it back to `main`, and
-publishes the GitHub Release with the section for that one version as its
-body; `build` checks out the exact tag (not `main`, which the changelog commit
-may have moved past) and runs `uv build`, failing if `hatch-vcs` resolves a
-dev version instead of the tag; `publish` uploads the built sdist and wheel to
-PyPI over OIDC trusted publishing (environment `pypi`, no stored API token),
-with `skip-existing: true` so re-running the workflow on an already-published
-tag is a no-op there instead of an upload error.
-
-Trusted publishing needs a one-time manual step on pypi.org before the first
-release can succeed: add a Trusted Publisher for owner `obeone`, repo
-`infotbm-mcp`, workflow `release.yml`, environment `pypi`, and create that
-`pypi` environment under this repo's GitHub Settings. Until that exists, the
-`publish` job's OIDC exchange is rejected even though `release` and `build`
-succeeded. Once it is in place, `uvx infotbm-mcp` and
-`claude mcp add infotbm -- uvx infotbm-mcp` work without cloning.
+there: its one `release` job regenerates `CHANGELOG.md` from the Conventional
+Commits history with `git-cliff`, pushes it back to `main`, and publishes the
+GitHub Release with the section for that one version as its body. There is no
+PyPI package and nothing to publish there. The same tag push also triggers
+[.github/workflows/docker.yml](.github/workflows/docker.yml), which builds the
+container image for that tag (see "Docker" below); the two workflows run
+independently, so a release with a Docker build failure still gets its
+changelog and GitHub Release.
 
 `tag_regex` in `pyproject.toml` and the tag-shape check in `release.yml`
 accept pre-release suffixes too: `vX.Y.Z-rc1` or `vX.Y.Zrc1` (also `a`/`b`),
