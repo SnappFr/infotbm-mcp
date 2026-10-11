@@ -13,9 +13,12 @@ services:
     build: .
     image: infotbm-mcp:local
     ports:
-      - "8000:8000"
+      - "${INFOTBM_PORT:-8000}:${INFOTBM_PORT:-8000}"
     environment:
       INFOTBM_HTTP_TOKEN: ${INFOTBM_HTTP_TOKEN:-}
+      INFOTBM_HTTP_RATE_LIMIT: ${INFOTBM_HTTP_RATE_LIMIT:-120}
+      INFOTBM_UPSTREAM_CONCURRENCY: ${INFOTBM_UPSTREAM_CONCURRENCY:-8}
+      INFOTBM_PORT: ${INFOTBM_PORT:-8000}
       # A file-backed SQLite cache is enough for one instance; point
       # DATABASE_URL at Postgres/MySQL instead to share the cache across
       # several replicas (see CLAUDE.md's "two-level lock" section).
@@ -25,7 +28,7 @@ services:
       # across restarts, so a redeploy does not re-download or re-import.
       - infotbm-cache:/data
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=2).read()"]
+      test: ["CMD", "python", "-c", "import os, urllib.request as u; u.urlopen('http://127.0.0.1:' + os.environ.get('INFOTBM_PORT', '8000') + '/health', timeout=2).read()"]
       interval: 30s
       timeout: 3s
       start_period: 10s

@@ -7,8 +7,10 @@ silently shows a fraction of the real traffic, or none of it.
 
 from __future__ import annotations
 
+import pytest
+
 from infotbm_mcp.models import TransportMode
-from infotbm_mcp.resolve import mode_lookup, stop_group
+from infotbm_mcp.resolve import AmbiguousStopError, mode_lookup, stop_group, stop_group_candidates
 
 from .conftest import (
     AMBIGUOUS_SHORT_NAME,
@@ -92,11 +94,18 @@ class TestStopGroupPriority:
         assert group is not None
         assert group.ids == [GAMBETTA1_ID]
 
-    def test_partial_name_prefers_the_shortest_match(self, mini_gtfs_engine) -> None:
-        """'gamb' matches both Gambettas; the shorter name wins, not an arbitrary row."""
-        group = stop_group(mini_gtfs_engine, "gamb")
-        assert group is not None
-        assert group.name == GAMBETTA1_NAME
+    def test_partial_name_reports_ambiguity(self, mini_gtfs_engine) -> None:
+        """A weak name must not silently choose between different places."""
+        with pytest.raises(AmbiguousStopError) as error:
+            stop_group(mini_gtfs_engine, "gamb")
+        assert [group.name for group in error.value.candidates] == [
+            GAMBETTA1_NAME, GAMBETTA2_NAME,
+        ]
+
+    def test_partial_candidates_are_bounded(self, mini_gtfs_engine) -> None:
+        """Candidate lookup exposes a small deterministic set of alternatives."""
+        candidates = stop_group_candidates(mini_gtfs_engine, "gamb", limit=1)
+        assert [group.name for group in candidates] == [GAMBETTA1_NAME]
 
     def test_partial_accentless_name_resolves(self, mini_gtfs_engine) -> None:
         """'madere' without its accent still reaches 'Gambetta - Madère'."""

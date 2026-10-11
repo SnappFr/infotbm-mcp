@@ -7,6 +7,7 @@ captured from the live Bordeaux feed and replayed through respx.
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from google.transit import gtfs_realtime_pb2
 
 from infotbm_mcp.cache import TTLCache
 from infotbm_mcp.config import MECATRAN_BASE, Settings
+from infotbm_mcp.source_quality import source_status
 from infotbm_mcp.sources import gtfs_rt
 
 from .conftest import frozen_datetime
@@ -24,6 +26,65 @@ FIXTURES = Path(__file__).parent / "fixtures"
 VEHICLES_URL = f"{MECATRAN_BASE}/gtfsfeed/vehicles/bordeaux"
 TRIP_UPDATES_URL = f"{MECATRAN_BASE}/gtfsfeed/realtime/bordeaux"
 ALERTS_URL = f"{MECATRAN_BASE}/gtfsfeed/alerts/bordeaux"
+
+
+@pytest.mark.parametrize("failure", ["http", "timeout"])
+async def test_errors_and_health_logs_never_disclose_credentials(
+    respx_mock, settings, caplog, failure
+) -> None:
+    """GTFS health and request logs never contain configured API credentials."""
+    caplog.set_level(logging.DEBUG)
+    route = respx_mock.get(VEHICLES_URL)
+    if failure == "http":
+        route.mock(return_value=httpx.Response(403))
+    else:
+        route.mock(side_effect=httpx.ConnectError(f"apiKey={settings.api_key}"))
+    health = await gtfs_rt.feed_health(settings, "vehicles")
+    assert not health.available
+    assert settings.api_key not in health.detail
+    assert settings.api_key not in caplog.text
+
+
+async def test_cached_quality_retains_retrieval_time_and_marks_old_feed_stale(
+    respx_mock, settings
+) -> None:
+    """A cache hit keeps the retrieval time of the actual upstream request."""
+    respx_mock.get(VEHICLES_URL).mock(
+        return_value=httpx.Response(200, content=_bytes("gtfs_rt_vehicles.pb"))
+    )
+    await gtfs_rt.vehicle_positions(settings)
+    first = source_status("gtfsrt:vehicles")
+    await gtfs_rt.vehicle_positions(settings)
+    second = source_status("gtfsrt:vehicles")
+    assert first.retrieved_at == second.retrieved_at
+    assert second.observed_at is not None
+    assert second.status == "stale"
+
+
+async def test_stop_delay_prefers_requested_stop_and_labels_trip_estimate(
+    respx_mock, settings
+) -> None:
+    """Later stops use their own departure delay, including an explicit zero."""
+    message = gtfs_realtime_pb2.FeedMessage()
+    message.header.gtfs_realtime_version = "2.0"
+    entity = message.entity.add(id="trip")
+    entity.trip_update.trip.trip_id = "T"
+    first = entity.trip_update.stop_time_update.add(stop_id="A", stop_sequence=1)
+    first.arrival.delay = 60
+    second = entity.trip_update.stop_time_update.add(stop_id="B", stop_sequence=2)
+    second.arrival.delay = 90
+    second.departure.delay = 0
+    respx_mock.get(TRIP_UPDATES_URL).mock(
+        return_value=httpx.Response(200, content=message.SerializeToString())
+    )
+    index = await gtfs_rt.stop_trip_updates(settings)
+    assert index.for_stop("T", "B").delay_seconds == 0
+    assert not index.for_stop("T", "B").is_estimate
+    assert index.for_stop("T", stop_sequence=2).delay_seconds == 0
+    assert index.for_stop("T", "unknown").delay_seconds == 60
+    assert index.for_stop("T", "unknown").is_estimate
+    assert index.for_stop("missing", "B") is None
+    assert await gtfs_rt.trip_updates(settings) == {"T": 60}
 
 # The alerts fixture's own generation timestamp: comfortably inside the first
 # alert's active_period and comfortably before a later alert's period even

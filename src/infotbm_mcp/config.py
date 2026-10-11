@@ -95,6 +95,10 @@ class Settings:
     host: str = "127.0.0.1"
     port: int = 8000
     http_token: str | None = None
+    gtfs_retry_seconds: int = 60
+    upstream_concurrency: int = 8
+    http_rate_limit: int = 0
+    trusted_proxies: tuple[str, ...] = ()
 
     @property
     def gtfs_archive(self) -> Path:
@@ -139,6 +143,14 @@ def load_settings() -> Settings:
         host=os.environ.get("INFOTBM_HOST", "127.0.0.1"),
         port=int(os.environ.get("INFOTBM_PORT", "8000")),
         http_token=os.environ.get("INFOTBM_HTTP_TOKEN") or None,
+        gtfs_retry_seconds=max(1, int(os.environ.get("INFOTBM_GTFS_RETRY_SECONDS", "60"))),
+        upstream_concurrency=max(1, int(os.environ.get("INFOTBM_UPSTREAM_CONCURRENCY", "8"))),
+        http_rate_limit=max(0, int(os.environ.get("INFOTBM_HTTP_RATE_LIMIT", "0"))),
+        trusted_proxies=tuple(
+            value.strip()
+            for value in os.environ.get("INFOTBM_TRUSTED_PROXIES", "").split(",")
+            if value.strip()
+        ),
     )
 
 
@@ -161,4 +173,7 @@ def setup_logging() -> logging.Logger:
         fmt="%(asctime)s %(levelname)-8s %(name)s %(message)s",
         stream=sys.stderr,
     )
+    # Request URLs include credentials in query strings on several feeds.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     return logger

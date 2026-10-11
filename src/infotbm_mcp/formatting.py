@@ -197,6 +197,8 @@ def format_departures(
         destination = dep.destination or "?"
         countdown = "cancelled" if dep.cancelled else _relative(moment, now)
         note = "" if dep.cancelled else _delay_note(dep.delay_seconds)
+        if dep.delay_is_estimate and not dep.cancelled:
+            note = (note + " trip-level delay estimate").strip()
         if not dep.realtime:
             note = (note + " scheduled only").strip()
         rows.append((label, destination, countdown, _clock(moment), note))
@@ -440,6 +442,9 @@ def format_itineraries(
     service_date: str,
     after: str,
     next_day: str | None = None,
+    *,
+    arrive_by: bool = False,
+    max_transfers: int = 1,
 ) -> str:
     """Render planned journeys between two stops.
 
@@ -467,9 +472,14 @@ def format_itineraries(
     """
     header = (
         f"{origin_name} -> {destination_name} - {service_date}, "
-        f"leaving from {_gtfs_clock(after)}"
+        f"{'arriving by' if arrive_by else 'leaving from'} {_gtfs_clock(after)}"
     )
     if not itineraries:
+        if arrive_by or max_transfers != 1:
+            return (
+                f"{header}\n\nNo journey with up to {max_transfers} change(s) found "
+                "within the bounded timetable search."
+            )
         return (
             f"{header}\n\nNo direct trip or single-change trip found in the timetable. "
             "Service may have ended for the day; try a later date or another stop."

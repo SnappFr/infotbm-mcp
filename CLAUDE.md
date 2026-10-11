@@ -167,10 +167,14 @@ server.py  →  resolve.py, sources/*  →  db/schema.py, db/search.py
 - `sources/gtfs_static.py` only reads schema tables and returns `models.py`
   types. It never triggers a download or import. That is `loader.ensure_ready`'s
   exclusive job.
-- Every `@mcp.tool` returns `str`, never a model. Tools are resolve → fetch →
-  format; the text rendering lives entirely in `formatting.py` (plain text costs
-  roughly a third of the tokens of JSON and reads back near-verbatim). Do not
-  build user-facing strings in `server.py`.
+- Tools retain text content and return a `ToolResult` with structured data via
+  `responses.result()`. The envelope includes overall status, normalized data,
+  source quality, generation time and fallback reason. Text rendering lives in
+  `formatting.py`; do not duplicate model formatting in tool registration.
+- `runtime.py` owns single-task GTFS refresh and backoff; `http.py` owns bearer
+  authentication and rate limits; `observability.py` measures tools and handles
+  ambiguous stop alternatives. `source_quality.py` separates upstream observation
+  time from retrieval time, without introducing a database dependency.
 - `prompts.py` sits outside that chain. It exposes `register_prompts(mcp)`
   rather than module-level `@mcp.prompt` decorators, because `server.py` imports
   it and it would otherwise have to import `server.py` back. Its templates are
@@ -182,33 +186,39 @@ server.py  →  resolve.py, sources/*  →  db/schema.py, db/search.py
 
 ### Lazy GTFS cache and the two-level lock
 
-`server.get_engine()` ([server.py:192](src/infotbm_mcp/server.py:192)) is the
-single gate before any DB-backed source. It creates the one process-wide engine
-and, at most, runs `loader.ensure_ready()` in a worker thread. Nothing touches
-the DB at startup.
+`server.get_engine()` is the gate before any DB-backed source. It creates the
+process-wide engine and delegates refresh to `runtime.FeedRuntime`. A warm
+cache returns immediately while one background task checks or imports in a
+worker thread; a cold caller awaits that task. Startup and probes never
+download a feed.
 
 The freshness check itself (an HTTP HEAD to Mecatran) is throttled: it runs at
 most once per `Settings.gtfs_check_interval` seconds (env
 `INFOTBM_GTFS_CHECK_INTERVAL`, default 3600; 0 checks on every call). The first
-call in a process always checks. `loader.freshness_verified` says whether the
+DB-backed call in a process schedules a check. `loader.freshness_verified` says whether the
 last check actually proved something: a HEAD that never reached Mecatran, or a
 process that lost the build-lock race or timed out waiting for it, leaves it
 `False`, and `get_engine()` then retries after `_UNVERIFIED_RETRY_S` (60 s)
-instead of waiting out the full interval. A check that raised is not recorded
-at all, so it too is retried on the next call.
+instead of waiting out the full interval. A refresh exception records a retry
+deadline using `INFOTBM_GTFS_RETRY_SECONDS` (default 60), exponential backoff
+with ±10% jitter and an absolute 900-second ceiling. Success clears failure state.
 
 Two locks, both necessary:
 
-1. `_engine_lock`, an `asyncio.Lock` in `server.py`: serializes concurrent tool
-   calls *inside one process* so two coroutines don't both race into the ETag
-   check.
+1. `_engine_lock` serializes runtime creation only. `FeedRuntime.lock` prevents
+   competing refresh tasks without holding callers behind a warm-cache HEAD.
 2. A row lock in `feed_meta` (`build_started_at` + `build_pid`): protects
    *multiple server instances* sharing one Postgres/MySQL database.
-   `_try_acquire_lock` ([loader.py:716](src/infotbm_mcp/db/loader.py:716)) is a
+   `_try_acquire_lock` is a
    single atomic conditional `UPDATE`, won iff `rowcount == 1`, which needs no
    backend-specific advisory-lock primitive. The loser polls for up to 60 s
    (`_LOCK_WAIT_TIMEOUT`) then serves whatever is cached. `LOCK_STALE_AFTER`
    (10 min) reclaims a lock from a crashed importer.
+
+Imports validate required archive members before destructive work, then
+replace data and publish metadata in one transaction. Failures retain the
+previous dataset. SQLite enables WAL and a busy timeout; backend tests check
+readers during publication. Search setup keeps its best-effort fallback.
 
 Freshness is a `HEAD` request comparing ETags, never a conditional `GET`:
 Mecatran always answers `200 OK` and ignores `If-None-Match`. A failed HEAD
@@ -217,12 +227,12 @@ degrades to trusting the existing cache, not to an error.
 With several instances sharing one database, only the instance that actually
 imports gets `ImportStats` back from `ensure_ready()`; the others must still
 notice the rebuild. `get_engine()` re-reads `feed_meta.imported_at` after every
-check and compares it against `_last_imported_at`: whenever it moved,
+check and compares it and the generation against cached state: whenever either moved,
 whichever instance moved it, `_name_cache` and `_mode_cache` are invalidated.
 Any new memo built from GTFS data must be invalidated at that same spot, not
 only on `stats is not None`.
 
-A FastMCP `lifespan` on `mcp` closes the process's shared `httpx.AsyncClient`
+A FastMCP `lifespan` waits for the owned refresh and closes the shared `httpx.AsyncClient`
 (`cache.aclose_shared_client()`) when the server stops, so pooled connections
 are closed rather than left to the garbage collector.
 
@@ -237,7 +247,7 @@ are closed rather than left to the garbage collector.
   unbounded `TEXT`.
 - **Deferred indexes**: the composite `(stop_id, departure_time)` index on
   `stop_times` is not `Column(index=True)`; `create_indexes()`
-  ([schema.py:209](src/infotbm_mcp/db/schema.py:209)) builds it *after* the
+  ([schema.py](src/infotbm_mcp/db/schema.py)) builds it *after* the
   2M-row bulk insert. It then detaches each `sa.Index` from `table.indexes`,
   because that set is keyed by object identity, not name; without detaching, a
   second engine's `create_all()` tries to create the same named index twice.
@@ -256,20 +266,20 @@ so no query path normalizes on the fly.
 
 ### HTTP transport: auth, health, and the container image
 
-`INFOTBM_HTTP_TOKEN` (`Settings.http_token`) gates the http transport, not
-stdio. It is enforced by `_BearerAuthMiddleware`
-([server.py](src/infotbm_mcp/server.py)), a small ASGI middleware rather than
-a `fastmcp.server.auth.TokenVerifier`: the latter's protected-resource
-metadata is OAuth-issuer machinery this server has no use for with one static
-token. `main()` builds it via `_http_middleware(settings)` and only passes
-`middleware=` to `mcp.run()` when a token is set, so the existing
-no-auth-configured path (and its tests) is untouched. `GET /health`
-(`@mcp.custom_route`) is deliberately outside that middleware's reach and
-never calls `get_engine()`: a liveness probe must answer even mid-import or
-during an upstream outage. `main()` also logs a warning, not an error, when
-`--host`/`INFOTBM_HOST` is non-loopback with no token set — the server still
-starts, since refusing to start would be a bigger surprise than an
-unauthenticated port on a network the operator presumably controls.
+`INFOTBM_HTTP_TOKEN` gates HTTP through `http.BearerAuthMiddleware`, not stdio.
+Comparison uses bytes, so invalid non-ASCII credentials return 401. Middleware
+is installed when auth or rate limiting is configured. `/health` and `/ready`
+are public, never call `get_engine()`, and never fetch feeds. Readiness checks
+local GTFS availability rather than every realtime source. `/metrics` returns
+JSON counters protected by the token when configured. Binding publicly without
+a token still logs a warning and starts.
+
+`INFOTBM_HTTP_RATE_LIMIT` defaults to zero (disabled); a positive value sets
+the per-client minute limit and a global limit ten times larger. Only CIDRs in
+`INFOTBM_TRUSTED_PROXIES` may supply forwarded client addresses. The upstream
+asynchronous GET concurrency budget defaults to eight per process; GTFS worker
+HEAD/download maintenance uses its separate refresh ownership. See
+[Reliability and operations](docs/reliability-and-operations.md) for exact scope.
 
 The `Dockerfile` runs this http transport by default
 (`INFOTBM_TRANSPORT=http`, `INFOTBM_HOST=0.0.0.0`) with `INFOTBM_CACHE_DIR`
@@ -289,7 +299,7 @@ with neither a build arg nor a resolvable git tag in the build context,
 
 SIRI-Lite answers per platform only, never for a parent station, so querying one
 "obvious" platform silently shows a fraction of the real traffic. `StopGroup`
-([resolve.py:31](src/infotbm_mcp/resolve.py:31)) is the fix: the set of platforms
+is the fix: the set of platforms
 a passenger means by one name.
 
 `stop_group()` resolves most-specific-first: exact `stop_id` (expanded to
@@ -299,8 +309,10 @@ and partial-name steps compare `normalize_name(reference)` against
 `stops.name_normalized` (the same column `find_stop` uses via `db/search.py`),
 so accents and case never decide whether a stop resolves: "Begles" finds
 "Bègles" the same way `find_stop("Begles")` already did. The partial step is
-restricted to stops with service, shortest normalized name first, mirroring
-`db.search`'s `LIKE` fallback. Platforms are ranked by scheduled call count,
+restricted to served physical groups, shortest normalized name first. Multiple
+groups raise `AmbiguousStopError`, whose bounded candidates the tool wrapper
+returns with usable identifiers. Exact references keep their priority and
+compatibility. Platforms are ranked by scheduled call count,
 **platforms with zero service are dropped**, and the group is capped at
 `DEFAULT_GROUP_SIZE = 6` to bound the parallel SIRI fan-out.
 
@@ -313,31 +325,40 @@ name resolution above.
 
 ### Trip planning
 
-`sources/planner.py` backs `plan_trip`: direct journeys and journeys with one
-change, from the static timetable only, never a full RAPTOR. It stays bounded
-by construction: it anchors a `SEARCH_WINDOW_S` (2 h) window on the first
-origin departure at or after the requested time (not on the time itself, so a
-search from 00:00 or across a service gap still finds the first vehicles),
-reads only the trips calling at an origin platform in that window and at a
-destination platform up to one window later, then loads those trips' calls in
-one query. Transfer stops are wherever the two sets of trips meet, keyed on
-`parent_station or stop_id` so two platforms of one station count as one
-place; `MIN_TRANSFER_S` (2 min) stands in for the `transfers.txt` the feed
-lacks. A second leg on the first leg's route is never offered. Results are
-sorted by arrival (direct first on a tie, then later departure) and a
-candidate is dropped when a kept one leaves no earlier with no more changes.
-Times are compared as seconds via `models.gtfs_seconds()`/`gtfs_text()`,
-never as `time` objects, for the same past-24:00 reason as below.
+`sources/planner.py` backs scheduled journeys with one change by default and
+zero through three changes when requested. Depart-after searches board within
+two hours of the first real departure and can arrive up to another two hours
+later. Arrival-by searches backward over four hours before the latest
+destination arrival at or before the deadline. The keyword-only options are
+`min_transfer_seconds`, `max_walk_meters`, `walking_speed_mps`, `max_transfers`,
+and `arrive_by`; old positional calls retain direct/one-change defaults.
+
+Transfer time is the configurable buffer plus rounded-up estimated walking
+seconds. Coordinates use `geo.haversine_m` times 1.3, without street/pathway or
+accessibility data. Zero walking budget disables unrelated stops but permits
+sibling platforms within 250 estimated metres; positive values cap all walks.
+Repeated trips and consecutive changes on the same route are excluded.
+
+Explicit trip, row, frontier, connection, label and operation caps bound every
+round; a truncated trip is discarded, not treated as complete. Dense feeds can
+produce a nonexhaustive subset. Exact budgets are in
+[Reliability and operations](docs/reliability-and-operations.md). Forward
+ranking prefers earliest arrival, fewer changes, then latest departure;
+arrival-by prefers latest departure, fewer changes, then earliest arrival.
+Comparisons use service-day seconds via `gtfs_seconds()`/`gtfs_text()`, including
+times beyond 24:00. Published line alerts decorate the schedule without
+confirming individual cancellations.
 
 `server.plan_trip` converts "now" to seconds into the service day through
 `_gtfs_instant()` (so 00:30 becomes 24:30 on yesterday's service date), and
 reads a caller's time before `_SERVICE_DAY_ROLLOVER_HOUR` as the night after
 the service date ("01:00" is `25:00:00`), consistent with the rollover rule.
-When that search comes back empty, it retries exactly once on the following
+`arrival_time` and `departure_time` are mutually exclusive. When a depart-after
+search comes back empty, it retries exactly once on the following
 service day from `00:00:00` (anchored on its first departure, as above) and
 `format_itineraries(next_day=...)` says so in the output; one retry and never
 a chain, so two unconnected stops cost two searches, not a scan of the whole
-calendar.
+calendar. Arrival-by never rolls a missed deadline forward to tomorrow.
 
 ## Traps
 
@@ -379,13 +400,12 @@ calendar.
   `resolve.mode_lookup()`. Any new real-time source needs the same backfill.
 - **Never write to stdout.** stdio carries the MCP protocol. `setup_logging()`
   pins `coloredlogs` to stderr; a stray `print` corrupts the stream.
-- **Error conventions differ by source.** `gtfs_rt` and `siri` raise typed
-  errors (`GtfsRtError`, `SiriError`) that each tool catches and turns into a
-  plain-text message. An upstream outage must never crash the server. `saeiv`
-  never raises at all: every failure degrades to the input unchanged or an empty
-  list, logged as a warning. `feed_status` wraps everything in a bare
-  `except Exception` on purpose: it must report health even when the thing it
-  reports on is broken.
+- **Source failure must remain distinguishable from empty data.** `gtfs_rt`
+  and `siri` raise sanitized typed errors. XtraData errors preserve unavailable
+  quality through list-compatible results, while optional SAEIV enrichment can
+  retain the original vehicles. `responses.result()` reports stale/unavailable
+  source metadata in both readable text and structured content. Never interpolate
+  credential-bearing HTTP exception URLs into messages or logs.
 - **Alerts are line-scoped in practice, stop-scoped filtering is layered on
   top.** `informed_entity` on the live TBM feed always carries a `route_id`,
   never a `stop_id` (see `sources/gtfs_rt.py`'s module docstring), but the
@@ -403,10 +423,9 @@ calendar.
   label matching plus a 500 m proximity match, and is documented to fail
   honestly (no match) rather than mismatch. Gated on `BM_API_TOKEN`; everything
   else works identically without it. `_lines_layer()` caches `SV_LIGNE_A` for
-  an hour, but only a non-empty result: `_fetch_layer` folds every failure
-  into `[]`, and caching that would silently disable line labels and
-  enrichment for the full TTL after one timeout, so an empty layer is
-  returned without being stored and the next call retries.
+  an hour and vehicle retrieval is cached too. Valid empty layers and failures
+  retain different quality states; failures use short negative caching instead
+  of silently disabling enrichment for a normal success TTL.
 - **`bm_opendata.py` (bike stations, park-and-ride) shares its XtraData
   plumbing with `saeiv.py` via `sources/_xtradata.py`** (`fetch_layer`,
   `is_enabled`), gated on the same `BM_API_TOKEN`. Its two layers,
@@ -419,8 +438,8 @@ calendar.
   `ST_PARK_P` mixes ordinary paid car parks with parc-relais in one layer;
   `park_and_ride()` filters to P+R via `ta_type`/`np_pr` since there is no
   dedicated boolean. A 60 s `TTLCache` entry, separate from SAEIV's, bounds
-  the request rate; like `saeiv.py`, every failure degrades to `[]`, logged
-  as a warning, never raised.
+  the request rate. Public tools retain unavailable quality on failure instead
+  of formatting a failed request as a genuine absence of bikes or parking.
 - **The shared HTTP client is one per event loop, and the timeout is per
   request.** `cache.get_shared_client()` hands every source module one
   `httpx.AsyncClient`, keyed on the running loop (so pytest-asyncio's
@@ -434,12 +453,9 @@ calendar.
 
 ## Conventions
 
-- **All documentation is written in French.** This repo serves a French public
-  transport network and its readers are French, so `README.md` and everything
-  under `docs/` are French, and any new document is written in French. The
-  code is not: identifiers, comments, docstrings, tool descriptions and tool
-  output, commit messages (hence the generated `CHANGELOG.md`) and this file
-  stay English. Do not "fix" a document back to English.
+- Existing French user documentation keeps its surrounding language for small
+  updates. New documents and substantial new implementation notes use English,
+  as do identifiers, comments, docstrings, tool descriptions/output and commits.
 - Python 3.12+ syntax, `from __future__ import annotations` everywhere.
 - `ruff check` is the gate; **do not run `ruff format`**. The codebase has never
   been formatted with it and doing so now rewrites 11 files for nothing. Match

@@ -163,6 +163,9 @@ feed_meta = sa.Table(
     sa.Column("feed_start_date", sa.String(8), nullable=True),
     sa.Column("feed_end_date", sa.String(8), nullable=True),
     sa.Column("imported_at", sa.DateTime, nullable=True),
+    # Independent of backend timestamp precision: two imports in one second
+    # must invalidate every instance's derived GTFS caches.
+    sa.Column("generation", sa.String(36), nullable=True),
     # Build lock, see the module docstring for the exact protocol.
     sa.Column("build_started_at", sa.DateTime, nullable=True),
     sa.Column("build_pid", sa.Integer, nullable=True),
@@ -204,6 +207,17 @@ def create_core_tables(engine: sa.engine.Engine) -> None:
         Target database, any of SQLite, PostgreSQL or MySQL.
     """
     metadata.create_all(engine, tables=CORE_TABLES, checkfirst=True)
+    columns = {column["name"] for column in sa.inspect(engine).get_columns("feed_meta")}
+    if "generation" not in columns:
+        try:
+            with engine.begin() as conn:
+                conn.execute(sa.text("ALTER TABLE feed_meta ADD COLUMN generation VARCHAR(36)"))
+        except sa.exc.DBAPIError:
+            # Another instance may have migrated between inspection and DDL.
+            # Swallow only that verified race, never a failed migration.
+            columns = {column["name"] for column in sa.inspect(engine).get_columns("feed_meta")}
+            if "generation" not in columns:
+                raise
 
 
 def create_indexes(engine: sa.engine.Engine) -> None:

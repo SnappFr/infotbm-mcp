@@ -34,8 +34,10 @@ from typing import Any
 
 from ..cache import TTLCache, get_shared_client
 from ..config import Settings
+from ..errors import XtraDataError
 from ..geo import haversine_m
 from ..models import BikeStation, ParkingLot
+from ..source_quality import QualityList
 from . import _xtradata
 
 logger = logging.getLogger("infotbm_mcp.sources.bm_opendata")
@@ -162,7 +164,7 @@ def _row_to_parking(row: dict[str, Any]) -> ParkingLot | None:
 
 
 async def _fetch_rows(settings: Settings, layer: str, cache_key: str) -> list[dict[str, Any]]:
-    """Fetch one layer's rows, short-TTL cached, degrading to empty on any failure.
+    """Fetch cached rows, preserving unavailable quality on failed retrievals.
 
     Parameters
     ----------
@@ -188,7 +190,10 @@ async def _fetch_rows(settings: Settings, layer: str, cache_key: str) -> list[di
     async def fetch() -> list[dict[str, Any]]:
         return await _xtradata.fetch_layer(settings, client, layer)
 
-    return await _cache.get_or_set(f"{cache_key}:{settings.saeiv_token}", _TTL_SECONDS, fetch)
+    try:
+        return await _cache.get_or_set(f"{cache_key}:{settings.saeiv_token}", _TTL_SECONDS, fetch)
+    except XtraDataError as exc:
+        return QualityList([], quality=exc.quality)
 
 
 def _rank[T: (BikeStation, ParkingLot)](
@@ -264,7 +269,8 @@ async def bike_stations(
         (s for row in rows if (s := _row_to_bike_station(row)) is not None),
         key=lambda s: s.name,
     )
-    return _rank(stations, latitude, longitude, radius_m, limit)
+    result = _rank(stations, latitude, longitude, radius_m, limit)
+    return QualityList(result, quality=rows.quality) if isinstance(rows, QualityList) else result
 
 
 async def park_and_ride(
@@ -308,4 +314,5 @@ async def park_and_ride(
     )
     if park_and_ride_only:
         parkings = [p for p in parkings if p.is_park_and_ride]
-    return _rank(parkings, latitude, longitude, radius_m, limit)
+    result = _rank(parkings, latitude, longitude, radius_m, limit)
+    return QualityList(result, quality=rows.quality) if isinstance(rows, QualityList) else result

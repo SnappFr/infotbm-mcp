@@ -7,7 +7,9 @@ real (if slightly redacted) Mecatran response rather than a hand-rolled one.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 from pathlib import Path
 
 import httpx
@@ -15,12 +17,59 @@ import pytest
 
 from infotbm_mcp.cache import TTLCache
 from infotbm_mcp.config import MECATRAN_BASE, Settings
+from infotbm_mcp.source_quality import source_status
 from infotbm_mcp.sources import siri
 
 FIXTURES = Path(__file__).parent / "fixtures"
 STOP_MONITORING_URL = f"{MECATRAN_BASE}/siri/2.0/bordeaux/stop-monitoring.json"
 LINES_DISCOVERY_URL = f"{MECATRAN_BASE}/siri/2.0/bordeaux/lines-discovery.json"
 CHECK_STATUS_URL = f"{MECATRAN_BASE}/siri/2.0/bordeaux/check-status.json"
+
+
+@pytest.mark.parametrize("failure", ["http", "timeout"])
+async def test_errors_and_http_logs_never_disclose_credentials(
+    respx_mock, settings, caplog, failure
+) -> None:
+    """Status and transport errors expose safe typed fields and redacted logs."""
+    caplog.set_level(logging.DEBUG)
+    route = respx_mock.get(CHECK_STATUS_URL)
+    if failure == "http":
+        route.mock(return_value=httpx.Response(403))
+    else:
+        route.mock(side_effect=httpx.ReadTimeout(f"AccountKey={settings.api_key}"))
+    ok, detail = await siri.check_status(settings)
+    assert not ok
+    assert settings.api_key not in detail
+    assert settings.api_key not in caplog.text
+    assert source_status("siri:check-status").status == "unavailable"
+
+
+async def test_check_status_requests_are_cached_and_concurrent_misses_coalesce(
+    respx_mock, settings
+) -> None:
+    """Concurrent status calls share one request during the 20-second TTL."""
+    route = respx_mock.get(CHECK_STATUS_URL).mock(
+        return_value=httpx.Response(200, json=_load("siri_check_status.json"))
+    )
+    results = await asyncio.gather(*(siri.check_status(settings) for _ in range(10)))
+    assert results == [(True, None)] * 10
+    assert route.call_count == 1
+
+
+async def test_platform_status_false_is_unavailable_instead_of_an_empty_board(
+    respx_mock, settings
+) -> None:
+    """A failed SIRI platform delivery cannot mean that no departures exist."""
+    respx_mock.get(STOP_MONITORING_URL).mock(return_value=httpx.Response(200, json={
+        "Siri": {"ServiceDelivery": {"StopMonitoringDelivery": [
+            {"Status": False, "ErrorCondition": {"OtherError": settings.api_key}}
+        ]}}
+    }))
+    with pytest.raises(siri.SiriError) as caught:
+        await siri.next_departures(settings, "platform")
+    assert caught.value.category == "upstream_status"
+    assert settings.api_key not in str(caught.value)
+    assert source_status("siri:stop-monitoring:platform").status == "unavailable"
 
 
 def _load(name: str) -> dict:

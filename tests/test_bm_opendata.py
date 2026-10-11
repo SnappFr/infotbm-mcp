@@ -17,6 +17,7 @@ import pytest
 
 from infotbm_mcp.cache import TTLCache
 from infotbm_mcp.config import SAEIV_BASE, Settings
+from infotbm_mcp.source_quality import QualityList
 from infotbm_mcp.sources import bm_opendata
 
 BIKES_URL = f"{SAEIV_BASE}/{bm_opendata._BIKES_LAYER}"
@@ -298,6 +299,30 @@ class TestParkAndRide:
 
 class TestGracefulDegradation:
     """A bonus layer must never let its own failures propagate to the caller."""
+
+    async def test_outage_and_valid_empty_have_different_quality(
+        self, respx_mock, settings_with_token, caplog
+    ) -> None:
+        """Empty station data cannot silently masquerade as a source outage."""
+        route = respx_mock.get(BIKES_URL).mock(
+            return_value=httpx.Response(200, json=_collection([]))
+        )
+        empty = await bm_opendata.bike_stations(settings_with_token)
+        assert isinstance(empty, QualityList)
+        assert empty.quality.status == "empty"
+        bm_opendata._cache = TTLCache()
+        route.mock(
+            return_value=httpx.Response(403, json={"error": settings_with_token.saeiv_token})
+        )
+        outage = await bm_opendata.bike_stations(settings_with_token)
+        assert outage == []
+        assert outage.quality.status == "unavailable"
+        assert settings_with_token.saeiv_token not in caplog.text
+        assert settings_with_token.saeiv_token not in outage.quality.detail
+        await bm_opendata.bike_stations(settings_with_token)
+        assert route.call_count == 2
+        again = await bm_opendata.bike_stations(settings_with_token)
+        assert again.quality.retrieved_at == outage.quality.retrieved_at
 
     async def test_network_failure_returns_empty_list(
         self, respx_mock, settings_with_token: Settings

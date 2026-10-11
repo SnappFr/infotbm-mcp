@@ -807,6 +807,8 @@ def timetable(
         sa.select(
             schema.stop_times.c.departure_time,
             schema.stop_times.c.trip_id,
+            schema.stop_times.c.stop_id,
+            schema.stop_times.c.stop_sequence,
             schema.trips.c.trip_headsign,
             schema.trips.c.route_id,
             schema.routes.c.route_short_name,
@@ -841,6 +843,8 @@ def timetable(
             departure_time=row["departure_time"],
             service_date=service_date_iso,
             trip_id=row["trip_id"],
+            stop_id=row["stop_id"],
+            stop_sequence=row["stop_sequence"],
         )
         for row in rows
     ]

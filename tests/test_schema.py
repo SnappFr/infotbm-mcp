@@ -72,3 +72,26 @@ def test_deferred_indexes_are_not_created_with_the_tables() -> None:
             )
         }
     assert not any(name.startswith("ix_stop_times_stop_departure") for name in names)
+
+
+def test_generation_migration_preserves_existing_metadata() -> None:
+    """Opening a pre-generation database adds the column without resetting metadata."""
+    engine = _fresh_engine()
+    with engine.begin() as conn:
+        conn.execute(
+            sa.text(
+                "CREATE TABLE feed_meta (id SMALLINT PRIMARY KEY, etag VARCHAR(256), "
+                "feed_version VARCHAR(64), feed_start_date VARCHAR(8), "
+                "feed_end_date VARCHAR(8), imported_at DATETIME, "
+                "build_started_at DATETIME, build_pid INTEGER)"
+            )
+        )
+        conn.execute(sa.text("INSERT INTO feed_meta (id, etag) VALUES (1, 'old-etag')"))
+
+    schema.create_core_tables(engine)
+    schema.create_core_tables(engine)
+
+    with engine.connect() as conn:
+        row = conn.execute(sa.select(schema.feed_meta)).one()
+    assert row.etag == "old-etag"
+    assert row.generation is None

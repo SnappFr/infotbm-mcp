@@ -94,3 +94,10 @@ class TestBearerAuth:
     async def test_no_middleware_when_no_token_configured(self) -> None:
         """Settings.http_token unset means _http_middleware returns nothing to add."""
         assert server._http_middleware(Settings()) is None
+
+    async def test_non_ascii_bearer_is_rejected_without_a_server_error(self, protected_app):
+        """Malformed credentials receive 401 even when they are not ASCII."""
+        transport = httpx.ASGITransport(app=protected_app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.get("/mcp/", headers=[(b"authorization", b"Bearer \xff")])
+        assert response.status_code == 401

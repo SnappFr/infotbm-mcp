@@ -27,9 +27,17 @@ from typing import Any
 
 import httpx
 
-from ..cache import TTLCache, get_shared_client
+from ..cache import TTLCache, get_shared_client, upstream_get
 from ..config import MECATRAN_BASE, Settings
+from ..errors import SourceError, http_failure
 from ..models import Departure
+from ..source_quality import (
+    QualityDict,
+    QualityList,
+    parse_observation,
+    publish_source,
+    record_source,
+)
 
 logger = logging.getLogger("infotbm_mcp.sources.siri")
 
@@ -52,7 +60,7 @@ _cache = TTLCache()
 _LINE_REF_PATTERN = re.compile(r"^bordeaux:Line:(?P<route_id>[^:]+):LOC$")
 
 
-class SiriError(Exception):
+class SiriError(SourceError):
     """Raised when a SIRI-Lite call fails or returns an unusable payload.
 
     Covers network failures, non-2xx responses, invalid JSON, and JSON that
@@ -135,7 +143,7 @@ def _parse_timestamp(value: str | None) -> datetime | None:
         # SIRI actually sends.
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
-        logger.warning("Could not parse SIRI timestamp %r", value)
+        logger.warning("Could not parse SIRI timestamp")
         return None
 
 
@@ -201,16 +209,61 @@ async def _get_json(
     """
     url = f"{MECATRAN_BASE}/siri/2.0/bordeaux/{endpoint}.json"
     query = {"AccountKey": settings.api_key, **(params or {})}
+    source = f"siri:{endpoint}"
+    if endpoint == "stop-monitoring" and params:
+        source += ":" + params.get("MonitoringRef", "").removeprefix(
+            "bordeaux:StopPoint:BP:"
+        ).removesuffix(":LOC")
     try:
         client = await get_shared_client()
-        response = await client.get(url, params=query, timeout=settings.http_timeout)
+        response = await upstream_get(
+            client, url, source=source, params=query, timeout=settings.http_timeout
+        )
         response.raise_for_status()
-        return response.json()
+        data = response.json()
     except httpx.HTTPError as exc:
-        raise SiriError(f"SIRI request to {endpoint!r} failed: {exc}") from exc
-    except ValueError as exc:
+        error = SiriError(source, *http_failure(exc))
+        record_source(source, unavailable=True, detail=str(error))
+        raise error from None
+    except ValueError:
         # response.json() raises a ValueError subclass on malformed JSON.
-        raise SiriError(f"SIRI response from {endpoint!r} is not valid JSON: {exc}") from exc
+        error = SiriError(source, "invalid_json")
+        record_source(source, unavailable=True, detail=str(error))
+        raise error from None
+    if not isinstance(data, dict) or not isinstance(data.get("Siri"), dict):
+        error = SiriError(source, "invalid_payload")
+        record_source(source, unavailable=True, detail=str(error))
+        raise error
+    envelope = data["Siri"]
+    delivery = envelope.get("ServiceDelivery") or envelope.get("CheckStatusDelivery") or envelope
+    if not isinstance(delivery, dict):
+        error = SiriError(source, "invalid_payload")
+        record_source(source, unavailable=True, detail=str(error))
+        raise error
+    visits = delivery.get("StopMonitoringDelivery")
+    if endpoint == "stop-monitoring" and (
+        not isinstance(visits, list) or not all(isinstance(d, dict) for d in visits)
+    ):
+        error = SiriError(source, "invalid_payload")
+        record_source(source, unavailable=True, detail=str(error))
+        raise error
+    if endpoint == "check-status" and not isinstance(envelope.get("CheckStatusDelivery"), dict):
+        error = SiriError(source, "invalid_payload")
+        record_source(source, unavailable=True, detail=str(error))
+        raise error
+    if endpoint == "stop-monitoring" and any(
+        d.get("Status") is False or d.get("ErrorCondition") for d in visits
+    ):
+        error = SiriError(source, "upstream_status")
+        record_source(source, unavailable=True, detail=str(error))
+        raise error
+    empty = isinstance(visits, list) and not any(d.get("MonitoredStopVisit") for d in visits)
+    unavailable = endpoint == "check-status" and not delivery.get("Status", False)
+    quality = record_source(
+        source, observed_at=parse_observation(delivery.get("ResponseTimestamp")), empty=empty,
+        unavailable=unavailable, detail="SIRI feed reports Status: false" if unavailable else None,
+    )
+    return QualityDict(data, quality=quality)
 
 
 async def _line_codes(settings: Settings) -> dict[str, str]:
@@ -297,13 +350,16 @@ async def next_departures(
     data = await _cache.get_or_set(
         f"siri:stop-monitoring:{stop_id}:{settings.api_key}", _STOP_MONITORING_TTL_SECONDS, fetch
     )
+    quality = data.quality if isinstance(data, QualityDict) else None
+    if quality is not None:
+        publish_source(quality)
 
     try:
         deliveries = data["Siri"]["ServiceDelivery"]["StopMonitoringDelivery"]
-    except (KeyError, TypeError) as exc:
-        raise SiriError(
-            f"Unexpected stop-monitoring response shape for stop {stop_id!r}"
-        ) from exc
+    except (KeyError, TypeError):
+        error = SiriError(f"siri:stop-monitoring:{stop_id}", "invalid_payload")
+        record_source(error.source, unavailable=True, detail=str(error))
+        raise error from None
 
     visits: list[dict[str, Any]] = []
     for delivery in deliveries:
@@ -352,7 +408,7 @@ async def next_departures(
         if len(departures) >= limit:
             break
 
-    return departures
+    return QualityList(departures, quality=quality) if quality else departures
 
 
 async def check_status(settings: Settings) -> tuple[bool, str | None]:
@@ -374,13 +430,22 @@ async def check_status(settings: Settings) -> tuple[bool, str | None]:
         feed is considered unavailable.
     """
     try:
-        data = await _get_json(settings, "check-status")
+        async def fetch() -> dict[str, Any]:
+            """Fetch SIRI availability inside the coalescing cache."""
+            return await _get_json(settings, "check-status")
+
+        data = await _cache.get_or_set(f"siri:check-status:{settings.api_key}", 20, fetch)
+        if isinstance(data, QualityDict):
+            publish_source(data.quality)
     except SiriError as exc:
         return False, str(exc)
 
     try:
         delivery = data["Siri"]["CheckStatusDelivery"]
     except (KeyError, TypeError):
+        record_source(
+            "siri:check-status", unavailable=True, detail="Malformed check-status response"
+        )
         return False, "Malformed check-status response: missing CheckStatusDelivery"
 
     if not delivery.get("Status", False):

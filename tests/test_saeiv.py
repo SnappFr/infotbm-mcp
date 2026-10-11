@@ -9,6 +9,7 @@ and no token, real or fake, is required for the no-token paths.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import httpx
@@ -116,6 +117,30 @@ class TestDisabledWithoutToken:
 
 class TestFetchVehiclesWithToken:
     """Fetching and normalising live SAEIV vehicles once a token is configured."""
+
+    async def test_vehicle_layer_coalesces_is_cached_and_returns_independent_rows(
+        self, respx_mock, settings_with_token, monkeypatch
+    ) -> None:
+        """Vehicle caching lasts 15 seconds without sharing mutable enrichments."""
+        now = [0.0]
+        monkeypatch.setattr("infotbm_mcp.cache.time.monotonic", lambda: now[0])
+        respx_mock.get(LINES_URL).mock(
+            return_value=httpx.Response(200, json=_collection([_feature(LINE_LIANES_11)]))
+        )
+        route = respx_mock.get(VEHICLES_URL).mock(
+            return_value=httpx.Response(200, json=_collection([
+                _feature({"gid": 501, "rs_sv_ligne_a": 1})
+            ]))
+        )
+        results = await asyncio.gather(
+            *(saeiv.fetch_vehicles(settings_with_token) for _ in range(8))
+        )
+        assert route.call_count == 1
+        results[0][0]["gid"] = "mutated"
+        assert results[1][0]["gid"] == 501
+        now[0] = 16
+        await saeiv.fetch_vehicles(settings_with_token)
+        assert route.call_count == 2
 
     async def test_returns_every_vehicle_joined_with_its_line_libelle(
         self, respx_mock, settings_with_token: Settings
@@ -306,7 +331,7 @@ class TestGracefulDegradation:
     """A bonus layer must never let its own failures propagate to the caller."""
 
     async def test_a_failed_lines_fetch_is_not_cached(
-        self, respx_mock, settings_with_token: Settings
+        self, respx_mock, settings_with_token: Settings, monkeypatch
     ) -> None:
         """One SV_LIGNE_A failure must not disable line labels for the whole TTL."""
         respx_mock.get(LINES_URL).mock(
@@ -316,8 +341,12 @@ class TestGracefulDegradation:
             ]
         )
         client = httpx.AsyncClient()
+        now = [0.0]
+        monkeypatch.setattr("infotbm_mcp.cache.time.monotonic", lambda: now[0])
         try:
             assert await saeiv._lines_layer(settings_with_token, client) == []
+            assert await saeiv._lines_layer(settings_with_token, client) == []
+            now[0] = 6
             lines = await saeiv._lines_layer(settings_with_token, client)
         finally:
             await client.aclose()

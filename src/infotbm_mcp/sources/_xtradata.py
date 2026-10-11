@@ -18,7 +18,10 @@ from typing import Any
 
 import httpx
 
+from ..cache import upstream_get
 from ..config import SAEIV_BASE, Settings
+from ..errors import XtraDataError, http_failure
+from ..source_quality import QualityList, record_source
 
 logger = logging.getLogger("infotbm_mcp.sources._xtradata")
 
@@ -52,8 +55,8 @@ async def fetch_layer(
 
     Centralises the query parameters, the invalid-key detection and the
     error handling shared by every layer, so callers only ever deal with a
-    plain list of feature properties (never an exception, never a raw
-    GeoJSON envelope).
+    list of feature properties with source quality. Failures raise a sanitized
+    typed error, so public adapters can return an unavailable QualityList.
 
     Parameters
     ----------
@@ -73,21 +76,23 @@ async def fetch_layer(
     -------
     list of dict
         One dict per feature, merging its ``properties`` with ``lat``/``lon``
-        keys taken from the geometry when it is a ``Point``. Empty on any
-        error: a bad key, a network failure, a non-2xx status, or a
-        malformed body.
+        keys taken from the geometry when it is a ``Point``. An empty successful
+        layer is distinct from an unavailable layer, which raises XtraDataError.
     """
     params: dict[str, Any] = {"key": settings.saeiv_token, "crs": "epsg:4326"}
     if filter_ is not None:
         params["filter"] = json.dumps(filter_, separators=(",", ":"))
 
     try:
-        response = await client.get(
-            f"{SAEIV_BASE}/{layer}", params=params, timeout=settings.http_timeout
+        response = await upstream_get(
+            client, f"{SAEIV_BASE}/{layer}", source=f"xtradata:{layer}",
+            params=params, timeout=settings.http_timeout
         )
     except httpx.HTTPError as exc:
-        logger.warning("XtraData request to %s failed: %s", layer, exc)
-        return []
+        error = XtraDataError(f"xtradata:{layer}", *http_failure(exc))
+        record_source(error.source, unavailable=True, detail=str(error))
+        logger.warning("%s", error)
+        raise error from None
 
     try:
         data = response.json()
@@ -97,7 +102,9 @@ async def fetch_layer(
             layer,
             response.status_code,
         )
-        return []
+        error = XtraDataError(f"xtradata:{layer}", "invalid_json", response.status_code)
+        record_source(error.source, unavailable=True, detail=str(error))
+        raise error from None
 
     # The documented trap is an invalid key answering HTTP 200 with a JSON
     # error body instead of a FeatureCollection. Live testing on 2026-09-18
@@ -106,25 +113,50 @@ async def fetch_layer(
     # status code, which covers both the documented and the observed shape.
     if isinstance(data, dict) and "error" in data:
         logger.warning(
-            "XtraData rejected the request to %s (HTTP %d): %s",
+            "XtraData rejected the request to %s (HTTP %d)",
             layer,
             response.status_code,
-            data["error"],
         )
-        return []
+        error = XtraDataError(f"xtradata:{layer}", "authentication", response.status_code)
+        record_source(error.source, unavailable=True, detail=str(error))
+        raise error
 
     if response.status_code >= 400:
         logger.warning("XtraData request to %s failed with HTTP %d", layer, response.status_code)
-        return []
+        error = XtraDataError(f"xtradata:{layer}", "http_error", response.status_code)
+        record_source(error.source, unavailable=True, detail=str(error))
+        raise error
 
-    features = data.get("features", []) if isinstance(data, dict) else []
+    if not isinstance(data, dict) or not isinstance(data.get("features"), list):
+        error = XtraDataError(f"xtradata:{layer}", "invalid_payload")
+        record_source(error.source, unavailable=True, detail=str(error))
+        raise error
+    features = data["features"]
     rows: list[dict[str, Any]] = []
     for feature in features:
+        if not isinstance(feature, dict) or not isinstance(feature.get("properties", {}), dict):
+            error = XtraDataError(f"xtradata:{layer}", "invalid_payload")
+            record_source(error.source, unavailable=True, detail=str(error))
+            raise error
         row = dict(feature.get("properties", {}))
         geometry = feature.get("geometry") or {}
+        if not isinstance(geometry, dict):
+            error = XtraDataError(f"xtradata:{layer}", "invalid_payload")
+            record_source(error.source, unavailable=True, detail=str(error))
+            raise error
         if geometry.get("type") == "Point":
             coordinates = geometry.get("coordinates") or []
+            if not isinstance(coordinates, list):
+                error = XtraDataError(f"xtradata:{layer}", "invalid_payload")
+                record_source(error.source, unavailable=True, detail=str(error))
+                raise error
             if len(coordinates) >= 2:
                 row["lon"], row["lat"] = coordinates[0], coordinates[1]
         rows.append(row)
-    return rows
+    # Recorded XtraData shapes expose no verified observation timestamp.
+    # Geometry or record modification dates must not imply live occupancy age.
+    quality = record_source(
+        f"xtradata:{layer}", empty=not rows,
+        stale_after_seconds=120 if layer == "SV_VEHIC_P" else 300,
+    )
+    return QualityList(rows, quality=quality)

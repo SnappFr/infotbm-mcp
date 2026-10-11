@@ -34,8 +34,10 @@ import httpx
 
 from infotbm_mcp.cache import TTLCache, get_shared_client
 from infotbm_mcp.config import Settings
+from infotbm_mcp.errors import XtraDataError
 from infotbm_mcp.geo import haversine_m as _haversine_m
 from infotbm_mcp.models import VehiclePosition
+from infotbm_mcp.source_quality import QualityList, publish_source
 
 from ._xtradata import fetch_layer as _fetch_layer
 from ._xtradata import is_enabled
@@ -61,10 +63,6 @@ _MAX_MATCH_DISTANCE_M = 500.0
 _LINES_TTL_SECONDS = 3600.0
 
 _cache = TTLCache()
-
-
-class _EmptyLinesLayer(Exception):
-    """Internal signal that SV_LIGNE_A came back empty and must not be cached."""
 
 
 # is_enabled is common to every XtraData layer (the same BM_API_TOKEN gates
@@ -178,25 +176,22 @@ async def _lines_layer(settings: Settings, client: httpx.AsyncClient) -> list[di
     -------
     list of dict
         The lines layer, as :func:`_fetch_layer` returns it. An empty result
-        (any upstream failure) is returned but never cached, so the next call
-        retries instead of running without line labels for a whole hour.
+        layer is cached normally; failures carry unavailable quality and are
+        retried after a short backoff rather than the full successful TTL.
     """
 
     async def fetch() -> list[dict[str, Any]]:
-        rows = await _fetch_layer(settings, client, _LINES_LAYER)
-        if not rows:
-            # _fetch_layer folds every failure into []. Caching that would let
-            # one timeout disable enrichment for the full TTL; raising instead
-            # is the one way to make TTLCache skip the store.
-            raise _EmptyLinesLayer
-        return rows
+        return await _fetch_layer(settings, client, _LINES_LAYER)
 
     try:
-        return await _cache.get_or_set(
+        rows = await _cache.get_or_set(
             f"saeiv:lines:{settings.saeiv_token}", _LINES_TTL_SECONDS, fetch
         )
-    except _EmptyLinesLayer:
-        return []
+        if isinstance(rows, QualityList):
+            publish_source(rows.quality)
+        return rows
+    except XtraDataError as exc:
+        return QualityList([], quality=exc.quality)
 
 
 async def fetch_vehicles(settings: Settings, line_name: str | None = None) -> list[dict[str, Any]]:
@@ -226,6 +221,9 @@ async def fetch_vehicles(settings: Settings, line_name: str | None = None) -> li
 
     client = await get_shared_client()
     lines = await _lines_layer(settings, client)
+    if line_name is not None and isinstance(lines, QualityList):
+        if lines.quality.status == "unavailable":
+            return QualityList([], quality=lines.quality)
     line_by_gid = {line["gid"]: line for line in lines if "gid" in line}
 
     matching_gids: set[int] | None = None
@@ -248,7 +246,18 @@ async def fetch_vehicles(settings: Settings, line_name: str | None = None) -> li
         if matching_gids is not None and len(matching_gids) == 1
         else None
     )
-    vehicles = await _fetch_layer(settings, client, _VEHICLES_LAYER, filter_=vehicle_filter)
+    async def fetch() -> list[dict[str, Any]]:
+        """Fetch the filtered vehicle layer only when its short cache expires."""
+        return await _fetch_layer(settings, client, _VEHICLES_LAYER, filter_=vehicle_filter)
+
+    try:
+        raw = await _cache.get_or_set(
+            f"saeiv:vehicles:{settings.saeiv_token}:{vehicle_filter}", 15, fetch
+        )
+    except XtraDataError as exc:
+        return QualityList([], quality=exc.quality)
+    # Enrichment mutates dictionaries, so never return references into the cache.
+    vehicles = [dict(vehicle) for vehicle in raw]
 
     for vehicle in vehicles:
         line = line_by_gid.get(vehicle.get("rs_sv_ligne_a"))
@@ -257,6 +266,11 @@ async def fetch_vehicles(settings: Settings, line_name: str | None = None) -> li
     if matching_gids is not None and vehicle_filter is None:
         vehicles = [v for v in vehicles if v.get("rs_sv_ligne_a") in matching_gids]
 
+    if isinstance(raw, QualityList):
+        publish_source(raw.quality)
+        result = QualityList(vehicles, quality=raw.quality)
+        result.line_quality = lines.quality if isinstance(lines, QualityList) else None
+        return result
     return vehicles
 
 
@@ -295,6 +309,13 @@ async def enrich_vehicles(
         return vehicles
 
     saeiv_vehicles = await fetch_vehicles(settings)
+    enrichment_quality = getattr(saeiv_vehicles, "quality", None)
+    line_quality = getattr(saeiv_vehicles, "line_quality", None)
+    if line_quality is not None and line_quality.status == "unavailable":
+        # Vehicle coordinates alone cannot enrich GTFS rows without line labels.
+        enrichment_quality = line_quality
+    if isinstance(vehicles, QualityList):
+        vehicles.enrichment_quality = enrichment_quality
     if not saeiv_vehicles:
         return vehicles
 
@@ -367,6 +388,10 @@ async def enrich_vehicles(
         len(vehicles),
         len(candidates_by_line),
     )
+    if isinstance(vehicles, QualityList):
+        result = QualityList(enriched, quality=vehicles.quality)
+        result.enrichment_quality = enrichment_quality
+        return result
     return enriched
 
 
@@ -414,4 +439,12 @@ async def fetch_deviations(
         )
 
     client = await get_shared_client()
-    return await _fetch_layer(settings, client, _DEVIATIONS_LAYER, filter_={"actif": True})
+
+    async def fetch() -> list[dict[str, Any]]:
+        """Cache active deviations and back off their failures like other layers."""
+        return await _fetch_layer(settings, client, _DEVIATIONS_LAYER, filter_={"actif": True})
+
+    try:
+        return await _cache.get_or_set(f"saeiv:deviations:{settings.saeiv_token}", 15, fetch)
+    except XtraDataError as exc:
+        return QualityList([], quality=exc.quality)

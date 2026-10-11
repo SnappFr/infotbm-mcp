@@ -60,7 +60,7 @@ def _wire_server_to_mini_gtfs(monkeypatch, mini_gtfs_engine, tmp_path):
     async def no_trip_updates(settings):
         return {}
 
-    monkeypatch.setattr(server.gtfs_rt, "trip_updates", no_trip_updates)
+    monkeypatch.setattr(server.gtfs_rt, "stop_trip_updates", no_trip_updates)
 
     async def no_alerts(settings, line=None, route_names=None, active_only=True):
         return []
@@ -72,7 +72,9 @@ async def _call(tool: str, **arguments) -> str:
     """Call one MCP tool through an in-memory client and return its text."""
     async with Client(server.mcp) as client:
         result = await client.call_tool(tool, arguments)
-        return result.data
+        if server._runtime is not None:
+            await server._runtime.wait()
+        return result.content[0].text
 
 
 class TestFreshnessThrottle:
@@ -137,16 +139,19 @@ class TestFreshnessThrottle:
         interval = server.get_settings().gtfs_check_interval
 
         await server.get_engine()
+        await server._runtime.wait()
         server._name_cache = ({"60": "B"}, {})
         server._mode_cache = ({}, {})
 
         clock[0] += interval + 1
         await server.get_engine()
+        await server._runtime.wait()
         assert server._name_cache is not None
 
         stamps.append(datetime(2026, 9, 16, 4, 0, tzinfo=UTC))
         clock[0] += interval + 1
         await server.get_engine()
+        await server._runtime.wait()
         assert server._name_cache is None
         assert server._mode_cache is None
 
@@ -483,7 +488,7 @@ class TestNextDeparturesFallback:
         async def late(settings):
             return {"B_WD_D0_1": 120}
 
-        monkeypatch.setattr(server.gtfs_rt, "trip_updates", late)
+        monkeypatch.setattr(server.gtfs_rt, "stop_trip_updates", late)
 
         out = await _call("next_departures", stop=STATION_ID, limit=2)
         rows = out.splitlines()[2:]
@@ -503,7 +508,7 @@ class TestNextDeparturesFallback:
         async def late(settings):
             return {"B_WD_D0_4": 300}
 
-        monkeypatch.setattr(server.gtfs_rt, "trip_updates", late)
+        monkeypatch.setattr(server.gtfs_rt, "stop_trip_updates", late)
 
         out = await _call("next_departures", stop=STATION_ID)
 
@@ -519,7 +524,7 @@ class TestNextDeparturesFallback:
         async def broken(settings):
             raise server.gtfs_rt.GtfsRtError("feed down")
 
-        monkeypatch.setattr(server.gtfs_rt, "trip_updates", broken)
+        monkeypatch.setattr(server.gtfs_rt, "stop_trip_updates", broken)
 
         out = await _call("next_departures", stop=STATION_ID)
 

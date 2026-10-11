@@ -1,12 +1,19 @@
 # Ouverture au public : état des lieux
 
-Peut-on ouvrir le transport HTTP au grand public ? Évaluation rédigée le
-2026-09-27 sur `main` au commit `c3b4146`. Les références fichier:ligne
-pointent vers ce commit ; revérifie-les avant d'agir, le code aura bougé.
+Évaluation initiale du 2026-09-27 sur `main` au commit `c3b4146`, avec mise
+à jour technique du 2026-10-11. Les sections externes ci-dessous conservent
+la recherche historique : licences, quotas, droits de partage des clés et
+marques n'ont pas été revérifiés pendant cette mise à jour.
 
-**Verdict : pas encore.** Rien ne bloque sur le plan juridique. Quatre défauts
-de code et un problème de clé bloquent, plus deux questions auxquelles seuls
-les producteurs de données peuvent répondre.
+**État actuel :** les défauts techniques identifiés ont des corrections et
+des tests de non-régression dans cette branche. Cela ne valide ni une mise
+en production ni l'ouverture au public : les questions de clés, quotas et
+attribution restent ouvertes. Les contrôles réels des bases et du déploiement
+doivent être consignés dans le résultat de vérification de la livraison.
+
+Les références fichier:ligne des sections historiques désignent l'ancien
+commit. Pour le comportement actuel, voir
+[Reliability and operations](reliability-and-operations.md).
 
 ## 1. Conditions et limites des API amont (action requise)
 
@@ -92,9 +99,9 @@ ces sources et désactiver l'enrichissement SAEIV.
 | GTFS, GTFS-RT, SIRI-Lite (réseau TBM) | [Licence Ouverte v1.0](https://www.etalab.gouv.fr/licence-ouverte-open-licence/) | citer la source et la date de dernière mise à jour ; pas de partage à l'identique |
 | Vélos, parkings, SAEIV (Bordeaux Métropole) | [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1_0/) | attribution et mention de la licence ; partage à l'identique seulement si une base dérivée est republiée, pas pour des réponses relayées en temps réel |
 
-Le README cite la Licence Ouverte (`README.md:124-125`) sans version ni date,
-et ne mentionne pas l'ODbL. Attribution proposée, pour le README et la sortie
-de `feed_status` :
+L'évaluation initiale signalait une attribution incomplète dans le README
+et proposait le texte suivant pour le README et la sortie de `feed_status`.
+Les obligations et la présentation finale restent à revalider :
 
 > Données TBM (horaires, temps réel) : Bordeaux Métropole / Keolis Bordeaux
 > Métropole Mobilités, via transport.data.gouv.fr, Licence Ouverte v1.0.
@@ -103,120 +110,50 @@ de `feed_status` :
 > Données vélos et parkings : Bordeaux Métropole, licence ODbL 1.0,
 > opendata.bordeaux-metropole.fr.
 
-## 3. Charge envoyée à l'amont (acceptable, deux trous)
+## 3. Current upstream cost controls
 
-Les caches sont indexés par requête et fusionnent les requêtes identiques
-simultanées (`cache.py:103-113`) : la charge croît avec le nombre de quais
-distincts interrogés, pas avec le nombre d'utilisateurs.
+Identical requests still coalesce by cache key. SIRI check-status and SAEIV
+vehicle retrieval now have caches, closing the two uncached paths identified
+in the historical review. Retained success/failure entries are bounded,
+failures use short negative caching, and cached results retain their actual
+retrieval timestamp. Bike and parking outages carry unavailable quality rather
+than a normal cached empty result.
 
-| Outil | Cache froid | Cache chaud |
+The default asynchronous source HTTP concurrency limit is eight per process.
+GTFS HEAD/download work is separate and limited by the process refresh task
+and database build lock. HTTP rate limits are optional in the server and set
+to 120 requests per minute per client in the public Compose example, with a
+global process budget ten times larger. Neither per-process limits nor cache
+coalescing establish permission to use a shared upstream key at that rate.
+Actual deployment-wide load and upstream quotas remain to be measured and
+confirmed. See [Reliability and operations](reliability-and-operations.md).
+
+## 4. Technical corrections in this branch
+
+| Historical finding | Implemented behavior | Evidence to retain at delivery |
 | --- | --- | --- |
-| `next_departures` | jusqu'à 9 : 1 à 6 SIRI stop-monitoring (un par quai, `DEFAULT_GROUP_SIZE`), lines-discovery, alertes, trip updates si SIRI ne renvoie rien | 0 |
-| `vehicle_positions` | 1 GTFS-RT ; avec une clé, plus `SV_LIGNE_A` et `SV_VEHIC_P` | 1 par appel avec une clé (`SV_VEHIC_P` sans cache) |
-| `service_alerts` | 1 | 0 |
-| `bike_stations`, `park_and_ride` | 1 couche XtraData | 0 |
-| `feed_status` | 3 GTFS-RT, 1 SIRI check-status | 1 par appel (check-status sans cache) |
-| `find_stop`, `list_lines`, `line_stops`, `timetable`, `plan_trip` | 0 | 0 |
+| Credential URLs leaked in errors and logs | Sanitized source errors, HTTP log filtering and masked framework errors | Synthetic-credential error/log regressions |
+| Invalid non-ASCII bearer returned 500 | Byte comparison rejects invalid credentials with 401 | HTTP authentication regressions |
+| Failed refresh retried every call | Exponential backoff with jitter and a recorded deadline | Deterministic runtime retry tests |
+| Valid reads waited behind refresh | One background task, warm-cache reads continue | Delayed-refresh runtime tests |
+| Import exposed deleted or partial tables | Required-member validation and transactional replacement | Rollback and concurrent-reader backend tests |
+| SQLite lacked WAL/busy timeout | Engine configuration enables both | Schema tests |
+| Text arguments had no bounds | Text, time/date and coordinate bounds at tool inputs | In-memory MCP validation tests |
+| No rate or shared upstream budget | Optional per-client/global HTTP limits and source GET concurrency budget | HTTP limit/proxy and concurrency tests |
+| Missing readiness/metrics and fixed health port | Local `/ready`, JSON `/metrics`, port-aware Docker health check | HTTP/deployment tests and container build |
+| Backend support could pass through skipped tests | Required PostgreSQL/MySQL CI job | Successful required-backend run, not optional skips |
 
-En plus, `get_engine()` envoie un HEAD par `INFOTBM_GTFS_CHECK_INTERVAL`
-(toutes les 60 s tant que la fraîcheur n'est pas vérifiée), et un
-téléchargement complet si la base est vide.
+Source quality is exposed in ordinary MCP text and structured results; local
+availability is not confused with fresh realtime observations. Journey planning
+adds configurable walking/transfer estimates, arrival deadlines and up to
+three changes while retaining explicit search budgets. Partial stop names
+return physical alternatives when ambiguous.
 
-| Cache | TTL | Échecs mis en cache |
-| --- | --- | --- |
-| SIRI stop-monitoring | 15 s (`siri.py:40`) | non |
-| SIRI lines-discovery | 3600 s | non |
-| GTFS-RT véhicules, trip updates | 15 s (`config.py:90`) | non |
-| GTFS-RT alertes | 30 s (`config.py:91`) | non |
-| XtraData vélos, parkings | 60 s | oui, `[]` pendant 60 s |
-| SAEIV `SV_LIGNE_A` | 3600 s | non |
-
-Tous les caches vivent dans le processus, sans limite de taille, et ne sont
-pas partagés entre instances.
-
-Estimation pour N utilisateurs appelant chacun `next_departures` une fois par
-minute sur des arrêts distincts (2 quais par arrêt en moyenne, 6 au pire) :
-
-| N | Requêtes amont |
-| --- | --- |
-| 10 | environ 22/min |
-| 100 | environ 200/min (3,4/s) |
-| 1000 | environ 2000/min (33/s), 100/s au pire |
-
-Sur un seul arrêt très fréquenté, la charge plafonne à environ 26/min, quel
-que soit N.
-
-**Action :** mettre en cache 15 à 30 s le check-status SIRI de `feed_status`
-(`siri.py:377`) et `SV_VEHIC_P` (`saeiv.py:251`).
-
-## 4. Durcissement du serveur
-
-### Bloquants
-
-1. **Aucune limite de débit.** Rien dans `src/` n'en ajoute. fastmcp 4.0.5
-   fournit `RateLimitingMiddleware`, mais sans `get_client_id` il n'utilise
-   qu'un seul compteur global.
-   Correctif : limites par IP au reverse proxy (`RateLimit` de Traefik ou
-   `limit_req` de nginx), plus ce middleware indexé sur l'IP cliente tirée de
-   `X-Forwarded-For`. C'est la limite interne qui protège le quota amont, que
-   le proxy ne voit pas.
-2. **Les paramètres texte n'ont pas de longueur maximale** (`query`, `stop`,
-   `origin`, `destination`, `near`, `near_stop`, `line`, `direction`). Ils
-   alimentent un scan `LIKE '%…%'` (`resolve.py:248`) et un terme préfixe
-   FTS5 par mot (`search.py:277`) ; un argument de 1 Mo devient des milliers
-   de termes.
-   Correctif : `Field(max_length=100)` sur chaque paramètre texte.
-3. **Les URL amont, clé comprise, sont renvoyées au client.**
-   `str(httpx.HTTPStatusError)` contient l'URL complète avec `apiKey` ou
-   `AccountKey`. Elle est enveloppée à `siri.py:210` et `gtfs_rt.py:141`,
-   puis renvoyée telle quelle à `server.py:1192`, `server.py:1340` et dans
-   `feed_status`. `loader.py:146` logue aussi l'URL du HEAD. Sans conséquence
-   avec la clé publique actuelle, une fuite dès qu'une clé dédiée est
-   configurée via `TBM_API_KEY`.
-   Correctif : construire les messages d'erreur à partir du code HTTP et de
-   l'endpoint seulement, loguer sans la query string, et passer
-   `FastMCP(..., mask_error_details=True)`.
-4. **Un import raté retélécharge le flux de 19,5 Mo à chaque appel.** Quand
-   `_check_feed` lève une exception, `_next_check_at` n'est jamais posé
-   (`server.py:384` contre `server.py:397`).
-   Correctif : poser un délai de reprise (environ 5 min) dans un
-   `try/finally`, avec un test de non-régression.
-
-### À corriger
-
-- **Authentification.** Un seul jeton partagé, impossible à révoquer par
-  utilisateur. `hmac.compare_digest` sur des `str` lève `TypeError` sur un
-  en-tête non ASCII, d'où une 500 (`server.py:180`) ; comparer des octets.
-  Pour une instance publique, préférer un accès anonyme derrière une limite
-  de débit ; passer au `JWTVerifier` de fastmcp ou à un fournisseur OAuth
-  seulement s'il faut un jour identifier les appelants.
-  `StaticTokenVerifier` est documenté comme inadapté à la production.
-- **`_engine_lock` est tenu pendant le HEAD** (jusqu'à 30 s) et pendant un
-  import complet (`server.py:376`), ce qui bloque tous les outils, temps réel
-  compris. Vérifier l'échéance avant de prendre le verrou.
-- **L'import n'est pas atomique.** Le `DELETE` est commité avant les
-  insertions (`loader.py:332-335`) : les autres instances sur un Postgres
-  partagé servent des tables vides pendant ce temps. Charger dans des tables
-  fantômes puis basculer, ou tout faire dans une transaction.
-- **SQLite tourne sans WAL ni `busy_timeout`.** Suffisant pour une instance ;
-  au-delà, utiliser le backend Postgres déjà supporté.
-- **Observabilité.** `/health` ne teste que la vivacité, c'est voulu. Il
-  manque un `/ready` qui vérifie `feed_meta.imported_at`, un chronométrage
-  par outil, et des compteurs d'appels amont et de hits de cache. Le
-  `HEALTHCHECK` du Dockerfile code le port 8000 en dur (`Dockerfile:75-76`)
-  et casse si `INFOTBM_PORT` change.
-
-### Déjà correct
-
-- `plan_trip` est borné : fenêtre de recherche de 2 h, au plus un report au
-  lendemain.
-- `limit`, `radius_m` et `direction` ont des bornes numériques.
-- Le SQL passe par Core ou des `text()` paramétrés, `normalize_name` retire
-  `%`, `_` et les opérateurs FTS, et aucune URL n'est construite à partir
-  d'une saisie utilisateur : ni injection, ni SSRF.
-- Aucun argument d'outil ne peut déclencher un import hors du calendrier de
-  `get_engine`.
-- L'image tourne en non-root (uid 10001) avec un volume `/data`.
+These changes do not provide per-user authentication, distributed quotas,
+production performance evidence or accessible routing. `/health` and `/ready`
+remain public; `/metrics` requires the configured token. Configure trusted
+proxy CIDRs explicitly before honoring forwarded client addresses. The image
+still runs as a non-root user with persistent cache storage.
 
 ## 5. Nom (action requise)
 
@@ -232,24 +169,29 @@ nécessaire pour ça.
 
 ## Checklist go/no-go
 
-Bloquants, dans l'ordre :
+Implemented code, with delivery verification tracked separately:
 
-1. Retirer URL et clés des messages d'erreur et des logs ; activer
-   `mask_error_details`.
-2. Délai de reprise après un import raté.
-3. `max_length` sur chaque paramètre texte.
-4. Limite de débit par IP, au proxy et dans le processus.
-5. Ne plus utiliser la clé XtraData personnelle en mode public ; servir vélos
-   et parkings depuis les sources GBFS et Opendatasoft sans clé.
+- [x] Sanitize source errors/logs and mask framework errors.
+- [x] Record failed-refresh backoff and preserve warm-cache availability.
+- [x] Publish GTFS replacements transactionally and retain valid data on failure.
+- [x] Bound tool arguments, retained caches and asynchronous upstream work.
+- [x] Add optional HTTP per-client/global limits and trusted-proxy handling.
+- [x] Add local readiness, JSON metrics and port-aware health checks.
+- [x] Cache SIRI check-status and SAEIV vehicle requests.
+- [x] Require PostgreSQL/MySQL services in the dedicated CI job.
 
-Avant ou juste après l'ouverture :
+Still required for a public deployment:
 
-6. Demander à KB2M une clé dédiée et un plafond documenté.
-7. Attribution Licence Ouverte v1.0 et ODbL dans le README et `feed_status`.
-8. Nom public neutre et mention de non-affiliation.
-9. Vérification de fraîcheur non bloquante et import atomique (obligatoire
-   avant de lancer plusieurs instances).
-10. `/ready`, métriques, caches pour `feed_status` et `SV_VEHIC_P`.
+- [ ] Record successful integration, required-backend and container verification
+  for the final branch; do not count optional database skips as validation.
+- [ ] Review and enable limits for the actual proxy and deployment topology.
+- [ ] Obtain an upstream credential policy and documented quota; a dedicated
+  Mecatran key and confirmed XtraData public-service permission remain open.
+- [ ] Decide whether to disable XtraData or implement GBFS/anonymous parking
+  alternatives. Those alternative adapters have not been implemented here.
+- [ ] Revalidate attribution, licence obligations and update-date presentation.
+- [ ] Choose public branding and check non-affiliation/trademark requirements.
+- [ ] Measure full-feed performance and deployment-wide upstream traffic.
 
 ## Questions ouvertes
 

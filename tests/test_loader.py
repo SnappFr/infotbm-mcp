@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import io
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Event
 
 import httpx
 import pytest
@@ -20,11 +22,32 @@ import sqlalchemy as sa
 
 from infotbm_mcp.config import Settings
 from infotbm_mcp.db import loader, schema
+from infotbm_mcp.db.search import search_stops_by_name
 
 # Base URL every GTFS static request (HEAD or GET) resolves to, apiKey
 # stripped: respx matches this against incoming requests regardless of their
 # query string, so registering the bare URL covers every apiKey value.
 GTFS_URL = loader.GTFS_URL
+
+
+def _replace_zip_member(payload: bytes, name: str, replacement: str | None) -> bytes:
+    """Change or remove a member while preserving the remaining fixture archive."""
+    output = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(payload)) as source, zipfile.ZipFile(output, "w") as target:
+        for member in source.namelist():
+            if member != name:
+                target.writestr(member, source.read(member))
+            elif replacement is not None:
+                target.writestr(member, replacement)
+    return output.getvalue()
+
+
+def _dataset_snapshot(engine: sa.engine.Engine) -> tuple:
+    """Capture every core table and metadata to detect any failed-import mutation."""
+    with engine.connect() as conn:
+        return tuple(
+            tuple(conn.execute(sa.select(table)).all()) for table in schema.CORE_TABLES
+        )
 
 
 def _build_gtfs_zip_bytes(*, include_feed_info: bool = True, stop_count: int = 2) -> bytes:
@@ -148,6 +171,23 @@ class TestDownloadGtfs:
         assert result == settings.gtfs_archive
         assert result.read_bytes() == payload
         assert not result.with_suffix(result.suffix + ".part").exists()
+
+    def test_http_failure_does_not_expose_api_key(self, respx_mock, settings) -> None:
+        """Returned HTTP errors carry a credential-free request and status message."""
+        respx_mock.get(GTFS_URL).mock(return_value=httpx.Response(403))
+        with pytest.raises(httpx.HTTPStatusError) as captured:
+            loader.download_gtfs(settings)
+        assert settings.api_key not in str(captured.value)
+        assert settings.api_key not in str(captured.value.request.url)
+        assert settings.api_key not in str(captured.value.response.request.url)
+
+    def test_head_failure_logs_no_api_key(self, respx_mock, settings, caplog) -> None:
+        """Freshness warnings omit upstream exceptions containing full query URLs."""
+        respx_mock.head(GTFS_URL).mock(
+            side_effect=httpx.ConnectError(f"connection failed apiKey={settings.api_key}")
+        )
+        assert loader.remote_etag(settings) is None
+        assert settings.api_key not in caplog.text
 
     def test_http_error_status_leaves_no_file_in_place(self, respx_mock, settings) -> None:
         """A non-2xx response must not create the archive or a leftover .part file."""
@@ -350,6 +390,7 @@ class TestImportGtfs:
         assert row.feed_start_date == "20260101"
         assert row.feed_end_date == "20261231"
         assert row.imported_at is not None
+        assert row.generation is not None
 
     def test_stores_a_departure_time_past_midnight_as_is(
         self, settings, engine, tmp_path: Path
@@ -431,6 +472,127 @@ class TestImportGtfs:
         assert row.feed_version == "2026.09.18"
 
 
+class TestAtomicImport:
+    """Replacement never exposes partial rows or damages a previously valid dataset."""
+
+    @pytest.mark.parametrize("failure", ["missing", "malformed", "extra_fields", "bad_time"])
+    def test_invalid_archive_preserves_all_rows_and_metadata(
+        self, engine, tmp_path, failure
+    ) -> None:
+        """Archive and row validation errors roll back the complete replacement."""
+        archive = tmp_path / "gtfs.zip"
+        archive.write_bytes(_build_gtfs_zip_bytes())
+        loader.import_gtfs(engine, archive)
+        previous = _dataset_snapshot(engine)
+        payload = _build_gtfs_zip_bytes(stop_count=3)
+        if failure == "missing":
+            payload = _replace_zip_member(payload, "stop_times.txt", None)
+        elif failure == "malformed":
+            payload = _replace_zip_member(
+                payload, "stops.txt", "stop_id,stop_name,stop_lat,stop_lon\nNEW,New,invalid,0\n"
+            )
+        elif failure == "extra_fields":
+            payload = _replace_zip_member(
+                payload, "stops.txt", "stop_id,stop_name\nNEW,New,unexpected\n"
+            )
+        else:
+            payload = _replace_zip_member(
+                payload,
+                "stop_times.txt",
+                "trip_id,stop_id,arrival_time,departure_time,stop_sequence\n"
+                "B_WD_1,STOP0,24:99:00,24:99:00,1\n",
+            )
+        archive.write_bytes(payload)
+
+        with pytest.raises((KeyError, ValueError)):
+            loader.import_gtfs(engine, archive)
+
+        assert _dataset_snapshot(engine) == previous
+        assert search_stops_by_name(engine, "Stop") == ["STOP0", "STOP1"]
+
+    def test_mid_import_failure_preserves_dataset_and_search(
+        self, engine, tmp_path, monkeypatch
+    ) -> None:
+        """An error after successful inserts rolls back earlier tables and metadata."""
+        archive = tmp_path / "gtfs.zip"
+        archive.write_bytes(_build_gtfs_zip_bytes())
+        loader.import_gtfs(engine, archive)
+        previous = _dataset_snapshot(engine)
+        archive.write_bytes(_build_gtfs_zip_bytes(stop_count=3))
+        original = loader._bulk_insert
+
+        def fail_after_stops(bind, table, rows, mapper, **kwargs):
+            """Fail after the replacement stop rows have actually been inserted."""
+            count = original(bind, table, rows, mapper, **kwargs)
+            if table is schema.stops:
+                raise RuntimeError("injected insertion failure")
+            return count
+
+        monkeypatch.setattr(loader, "_bulk_insert", fail_after_stops)
+        with pytest.raises(RuntimeError, match="injected insertion failure"):
+            loader.import_gtfs(engine, archive)
+
+        assert _dataset_snapshot(engine) == previous
+        assert search_stops_by_name(engine, "Stop") == ["STOP0", "STOP1"]
+
+    def test_warm_reader_sees_old_generation_until_atomic_publication(
+        self, engine, tmp_path, monkeypatch
+    ) -> None:
+        """A second SQLite connection reads old data during a paused replacement."""
+        archive = tmp_path / "gtfs.zip"
+        archive.write_bytes(_build_gtfs_zip_bytes())
+        loader.import_gtfs(engine, archive)
+        previous = _dataset_snapshot(engine)
+        archive.write_bytes(_build_gtfs_zip_bytes(stop_count=3))
+        entered = Event()
+        resume = Event()
+        original = loader._bulk_insert
+
+        def pause_after_stops(bind, table, rows, mapper, **kwargs):
+            """Pause with partially replaced tables still inside the writer transaction."""
+            count = original(bind, table, rows, mapper, **kwargs)
+            if table is schema.stops:
+                entered.set()
+                if not resume.wait(5):
+                    raise TimeoutError("reader did not resume importer")
+            return count
+
+        monkeypatch.setattr(loader, "_bulk_insert", pause_after_stops)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(loader.import_gtfs, engine, archive)
+            try:
+                assert entered.wait(5)
+                assert _dataset_snapshot(engine) == previous
+                assert search_stops_by_name(engine, "Stop") == ["STOP0", "STOP1"]
+            finally:
+                resume.set()
+            stats = future.result(timeout=5)
+        assert stats.row_counts["stops"] == 3
+        assert search_stops_by_name(engine, "Stop") == ["STOP0", "STOP1", "STOP2"]
+        assert _feed_meta_row(engine).imported_at != previous[-1][0].imported_at
+        assert _feed_meta_row(engine).generation != previous[-1][0].generation
+
+    def test_search_setup_failure_publishes_coherent_like_fallback(
+        self, engine, tmp_path, monkeypatch
+    ) -> None:
+        """An unavailable FTS rebuild must not leave the previous search mirror active."""
+        from infotbm_mcp.db import search
+
+        archive = tmp_path / "gtfs.zip"
+        archive.write_bytes(_build_gtfs_zip_bytes())
+        loader.import_gtfs(engine, archive)
+        archive.write_bytes(_build_gtfs_zip_bytes(stop_count=3))
+
+        def unavailable_fts(_bind):
+            """Simulate a backend search setup error before changing the old mirror."""
+            raise sa.exc.OperationalError("create FTS", {}, RuntimeError("unavailable"))
+
+        monkeypatch.setattr(search, "_setup_sqlite_fts", unavailable_fts)
+        loader.import_gtfs(engine, archive)
+
+        assert search_stops_by_name(engine, "Stop") == ["STOP0", "STOP1", "STOP2"]
+
+
 class TestEnsureReady:
     """The single entry point tools call before a static query."""
 
@@ -474,6 +636,85 @@ class TestEnsureReady:
         row = _feed_meta_row(engine)
         assert row.etag == "fresh-etag"
         assert row.imported_at is not None
+        assert row.build_started_at is None
+        assert row.build_pid is None
+        assert search_stops_by_name(engine, "Stop") == ["STOP0", "STOP1"]
+
+    def test_failed_refresh_preserves_old_etag_and_releases_owned_lock(
+        self, respx_mock, settings, engine, tmp_path, monkeypatch
+    ) -> None:
+        """A refresh failure keeps rows/version metadata and permits an immediate retry."""
+        archive = tmp_path / "old.zip"
+        archive.write_bytes(_build_gtfs_zip_bytes())
+        loader.import_gtfs(engine, archive)
+        with engine.begin() as conn:
+            conn.execute(sa.update(schema.feed_meta).values(etag="old-etag"))
+        previous = _dataset_snapshot(engine)
+        respx_mock.head(GTFS_URL).mock(
+            return_value=httpx.Response(200, headers={"ETag": "new-etag"})
+        )
+        respx_mock.get(GTFS_URL).mock(
+            return_value=httpx.Response(200, content=_build_gtfs_zip_bytes(stop_count=3))
+        )
+        original = loader._bulk_insert
+
+        def interrupted_insert(bind, table, rows, mapper, **kwargs):
+            """Fail inside the replacement after some SQL has succeeded."""
+            count = original(bind, table, rows, mapper, **kwargs)
+            if table is schema.stops:
+                raise RuntimeError("interrupted refresh")
+            return count
+
+        monkeypatch.setattr(loader, "_bulk_insert", interrupted_insert)
+        with pytest.raises(RuntimeError, match="interrupted refresh"):
+            loader.ensure_ready(engine, settings)
+        assert _dataset_snapshot(engine) == previous
+
+    def test_etag_and_lock_are_published_with_rows(
+        self, respx_mock, settings, engine, tmp_path, monkeypatch
+    ) -> None:
+        """A paused successful refresh keeps old ETag until the new rows commit."""
+        archive = tmp_path / "old.zip"
+        archive.write_bytes(_build_gtfs_zip_bytes())
+        loader.import_gtfs(engine, archive)
+        with engine.begin() as conn:
+            conn.execute(sa.update(schema.feed_meta).values(etag="old-etag"))
+        respx_mock.head(GTFS_URL).mock(
+            return_value=httpx.Response(200, headers={"ETag": "new-etag"})
+        )
+        respx_mock.get(GTFS_URL).mock(
+            return_value=httpx.Response(200, content=_build_gtfs_zip_bytes(stop_count=3))
+        )
+        entered = Event()
+        resume = Event()
+        original = loader._bulk_insert
+
+        def pause_after_stops(bind, table, rows, mapper, **kwargs):
+            """Hold replacement SQL uncommitted while inspecting published metadata."""
+            count = original(bind, table, rows, mapper, **kwargs)
+            if table is schema.stops:
+                entered.set()
+                if not resume.wait(5):
+                    raise TimeoutError("metadata reader did not resume import")
+            return count
+
+        monkeypatch.setattr(loader, "_bulk_insert", pause_after_stops)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(loader.ensure_ready, engine, settings)
+            try:
+                assert entered.wait(5)
+                row = _feed_meta_row(engine)
+                assert row.etag == "old-etag"
+                assert row.build_pid is not None
+                assert search_stops_by_name(engine, "Stop") == ["STOP0", "STOP1"]
+            finally:
+                resume.set()
+            assert future.result(timeout=5).row_counts["stops"] == 3
+        row = _feed_meta_row(engine)
+        assert row.etag == "new-etag"
+        assert row.build_pid is None
+        assert row.build_started_at is None
+        assert search_stops_by_name(engine, "Stop") == ["STOP0", "STOP1", "STOP2"]
 
     def test_reimports_when_the_remote_etag_has_changed(self, respx_mock, settings, engine) -> None:
         """A stale ETag must trigger exactly one fresh download and import."""
@@ -541,13 +782,56 @@ class TestBuildLock:
 
         assert loader._try_acquire_lock(engine, pid=222, now=datetime.now(UTC)) is True
 
+    def test_previous_owner_cannot_release_reclaimed_lock(self, engine) -> None:
+        """Exception cleanup must not clear a lock that another owner reclaimed."""
+        self._prepare_feed_meta(engine)
+        old = datetime.now(UTC) - loader.LOCK_STALE_AFTER - timedelta(seconds=1)
+        current = datetime.now(UTC)
+        assert loader._try_acquire_lock(engine, pid=111, now=old)
+        assert loader._try_acquire_lock(engine, pid=222, now=current)
+
+        loader._release_lock(engine, pid=111, started_at=old)
+
+        assert _feed_meta_row(engine).build_pid == 222
+        assert not loader._try_acquire_lock(engine, pid=333, now=current)
+
+    def test_pid_reuse_cannot_release_newer_lock(self, engine) -> None:
+        """Timestamp ownership protects instances on different hosts sharing a PID."""
+        self._prepare_feed_meta(engine)
+        old = datetime.now(UTC) - loader.LOCK_STALE_AFTER - timedelta(seconds=1)
+        current = datetime.now(UTC)
+        assert loader._try_acquire_lock(engine, pid=111, now=old)
+        assert loader._try_acquire_lock(engine, pid=111, now=current)
+
+        loader._release_lock(engine, pid=111, started_at=old)
+
+        assert _feed_meta_row(engine).build_started_at == current.replace(tzinfo=None)
+
+    def test_lost_owner_cannot_replace_dataset(self, engine, tmp_path) -> None:
+        """A stale importer must prove ownership before performing replacement SQL."""
+        archive = tmp_path / "gtfs.zip"
+        archive.write_bytes(_build_gtfs_zip_bytes())
+        loader.import_gtfs(engine, archive)
+        previous = _dataset_snapshot(engine)
+        current = datetime.now(UTC)
+        assert loader._try_acquire_lock(engine, pid=222, now=current)
+        archive.write_bytes(_build_gtfs_zip_bytes(stop_count=3))
+
+        with pytest.raises(RuntimeError, match="lock ownership was lost"):
+            loader.import_gtfs(
+                engine, archive, etag="obsolete", lock_owner=(111, current - timedelta(hours=1))
+            )
+
+        assert _dataset_snapshot(engine)[:-1] == previous[:-1]
+        assert _feed_meta_row(engine).build_pid == 222
+
     def test_release_lock_allows_immediate_reacquisition(self, engine) -> None:
         """Releasing the lock must clear it well enough for a fresh acquire to succeed."""
         self._prepare_feed_meta(engine)
         now = datetime.now(UTC)
         loader._try_acquire_lock(engine, pid=111, now=now)
 
-        loader._release_lock(engine)
+        loader._release_lock(engine, pid=111, started_at=now)
 
         assert loader._try_acquire_lock(engine, pid=222, now=datetime.now(UTC)) is True
 
@@ -564,7 +848,8 @@ class TestBuildLock:
         loader._try_acquire_lock(engine, pid=111, now=datetime.now(UTC))
 
         def _release_during_sleep(_seconds: float) -> None:
-            loader._release_lock(engine)
+            """Simulate the existing owner releasing its own lock."""
+            loader._release_lock(engine, pid=111)
 
         monkeypatch.setattr(loader.time, "sleep", _release_during_sleep)
 
@@ -594,7 +879,8 @@ class TestBuildLock:
         loader._try_acquire_lock(engine, pid=999, now=datetime.now(UTC))
 
         def _release_during_sleep(_seconds: float) -> None:
-            loader._release_lock(engine)
+            """Simulate the competing owner finishing its import."""
+            loader._release_lock(engine, pid=999)
 
         monkeypatch.setattr(loader.time, "sleep", _release_during_sleep)
         monkeypatch.setattr(
