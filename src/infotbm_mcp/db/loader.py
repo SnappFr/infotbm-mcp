@@ -26,14 +26,16 @@ import logging
 import os
 import time
 import zipfile
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import httpx
 import sqlalchemy as sa
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 
 from infotbm_mcp.config import MECATRAN_BASE, Settings
 from infotbm_mcp.db import schema
@@ -111,12 +113,26 @@ def download_gtfs(settings: Settings) -> Path:
     partial = destination.with_suffix(destination.suffix + ".part")
 
     logger.info("Downloading GTFS static feed from Mecatran to %s", destination)
-    with httpx.Client(timeout=settings.http_timeout) as client:
-        with client.stream("GET", url) as response:
-            response.raise_for_status()
-            with partial.open("wb") as handle:
-                for chunk in response.iter_bytes():
-                    handle.write(chunk)
+    try:
+        with httpx.Client(timeout=settings.http_timeout) as client:
+            with client.stream("GET", url) as response:
+                response.raise_for_status()
+                with partial.open("wb") as handle:
+                    for chunk in response.iter_bytes():
+                        handle.write(chunk)
+    except httpx.HTTPError as exc:
+        partial.unlink(missing_ok=True)
+        request = httpx.Request("GET", GTFS_URL)
+        if isinstance(exc, httpx.HTTPStatusError):
+            status = exc.response.status_code
+            raise httpx.HTTPStatusError(
+                f"GTFS download failed (HTTP {status})",
+                request=request,
+                response=httpx.Response(status, request=request),
+            ) from None
+        raise type(exc)(
+            f"GTFS download failed ({type(exc).__name__})", request=request
+        ) from None
 
     partial.replace(destination)
     logger.info("Downloaded %.1f MiB", destination.stat().st_size / (1024 * 1024))
@@ -143,7 +159,10 @@ def _head_etag(settings: Settings) -> tuple[bool, str | None]:
             response = client.head(url)
             response.raise_for_status()
     except httpx.HTTPError as exc:
-        logger.warning("Could not reach Mecatran for HEAD %s: %s", url, exc)
+        status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+        logger.warning(
+            "GTFS freshness check failed (%s, status=%s)", type(exc).__name__, status
+        )
         return False, None
 
     etag = response.headers.get("etag")
@@ -283,28 +302,26 @@ def ensure_ready(engine: Engine, settings: Settings, force: bool = False) -> Imp
         # are assumed stable for the few seconds the download takes.
         etag = remote_etag(settings)
         archive_path = download_gtfs(settings)
-        stats = import_gtfs(engine, archive_path)
-        setup_search(engine)
-        with engine.begin() as conn:
-            conn.execute(
-                sa.update(schema.feed_meta)
-                .where(schema.feed_meta.c.id == 1)
-                .values(etag=etag, build_started_at=None, build_pid=None)
-            )
+        stats = import_gtfs(engine, archive_path, etag=etag, lock_owner=(pid, now))
         return stats
     except Exception:
-        _release_lock(engine)
+        _release_lock(engine, pid=pid, started_at=now)
         raise
 
 
-def import_gtfs(engine: Engine, archive_path: Path) -> ImportStats:
+def import_gtfs(
+    engine: Engine,
+    archive_path: Path,
+    *,
+    etag: str | None = None,
+    lock_owner: tuple[int, datetime] | None = None,
+) -> ImportStats:
     """Import the GTFS static feed from a local ZIP archive.
 
-    Wipes every table this module owns (``feed_meta`` excluded) with a plain
-    ``DELETE``, streams each relevant CSV member of the archive into its
-    table via :func:`_bulk_insert`, then builds the indexes deferred for
-    exactly this moment (see :func:`infotbm_mcp.db.schema.create_indexes`)
-    and records the feed's own version/validity dates into ``feed_meta``.
+    Validate required members before replacement, then publish rows, feed
+    metadata and the SQLite search mirror in one transaction. A failed import
+    leaves the previous complete dataset intact. MySQL index DDL runs before
+    replacement because it implicitly commits transactions.
 
     Parameters
     ----------
@@ -313,6 +330,10 @@ def import_gtfs(engine: Engine, archive_path: Path) -> ImportStats:
     archive_path : pathlib.Path
         Local path to the downloaded GTFS ZIP, as returned by
         :func:`download_gtfs`.
+    etag : str or None, optional
+        Remote version to publish when called by the build-lock owner.
+    lock_owner : tuple of (int, datetime.datetime) or None, optional
+        Exact lock identity. Publication fails if ownership was lost.
 
     Returns
     -------
@@ -327,62 +348,64 @@ def import_gtfs(engine: Engine, archive_path: Path) -> ImportStats:
         ``routes.txt``, ...).
     """
     started = time.monotonic()
-    schema.create_core_tables(engine)
-
-    with engine.begin() as conn:
-        for table in schema.CORE_TABLES:
-            if table is not schema.feed_meta:
-                conn.execute(table.delete())
-
     stats = ImportStats()
     with zipfile.ZipFile(archive_path) as archive:
-        stats.row_counts["agency"] = _bulk_insert(
-            engine, schema.agency, _iter_csv_rows(archive, "agency.txt"), _map_agency
+        tables = (
+            (schema.agency, _map_agency),
+            (schema.routes, _map_route),
+            (schema.calendar, _map_calendar),
+            (schema.calendar_dates, _map_calendar_date),
+            (schema.stops, _map_stop),
+            (schema.trips, _map_trip),
+            (schema.stop_times, _map_stop_time),
         )
-        stats.row_counts["routes"] = _bulk_insert(
-            engine, schema.routes, _iter_csv_rows(archive, "routes.txt"), _map_route
-        )
-        stats.row_counts["calendar"] = _bulk_insert(
-            engine, schema.calendar, _iter_csv_rows(archive, "calendar.txt"), _map_calendar
-        )
-        stats.row_counts["calendar_dates"] = _bulk_insert(
-            engine,
-            schema.calendar_dates,
-            _iter_csv_rows(archive, "calendar_dates.txt"),
-            _map_calendar_date,
-        )
-        stats.row_counts["stops"] = _bulk_insert(
-            engine, schema.stops, _iter_csv_rows(archive, "stops.txt"), _map_stop
-        )
-        stats.row_counts["trips"] = _bulk_insert(
-            engine, schema.trips, _iter_csv_rows(archive, "trips.txt"), _map_trip
-        )
-        stats.row_counts["stop_times"] = _bulk_insert(
-            engine, schema.stop_times, _iter_csv_rows(archive, "stop_times.txt"), _map_stop_time
-        )
+        missing = {f"{table.name}.txt" for table, _ in tables} - set(archive.namelist())
+        if missing:
+            raise KeyError(f"Missing required GTFS members: {', '.join(sorted(missing))}")
         feed_version, feed_start, feed_end = _read_feed_info(archive)
+        schema.create_core_tables(engine)
+        _ensure_feed_meta_row(engine)
+        if engine.dialect.name == "mysql":
+            schema.create_indexes(engine)
+            setup_search(engine)
 
-    logger.info("Building deferred indexes")
-    schema.create_indexes(engine)
-
-    imported_at = datetime.now(UTC)
-    # Seed the singleton row first. Without this, an UPDATE on a database
-    # where it does not exist yet matches zero rows and drops the feed
-    # version on the floor without raising, leaving a populated cache that
-    # claims to know nothing about which feed it holds. ensure_ready seeds it
-    # anyway, but import_gtfs is public and carries no such precondition.
-    _ensure_feed_meta_row(engine)
-    with engine.begin() as conn:
-        conn.execute(
-            sa.update(schema.feed_meta)
-            .where(schema.feed_meta.c.id == 1)
-            .values(
-                feed_version=feed_version,
-                feed_start_date=feed_start,
-                feed_end_date=feed_end,
-                imported_at=imported_at,
+        with engine.begin() as conn:
+            if lock_owner is not None:
+                pid, lock_started = lock_owner
+                if engine.dialect.name == "mysql":
+                    lock_started = lock_started.replace(microsecond=0)
+                # This conditional write also holds the singleton row lock
+                # until commit, preventing stale takeover during replacement.
+                owned = conn.execute(
+                    sa.update(schema.feed_meta)
+                    .where(schema.feed_meta.c.id == 1)
+                    .where(schema.feed_meta.c.build_pid == pid)
+                    .where(schema.feed_meta.c.build_started_at == lock_started)
+                    .values(build_pid=pid)
+                )
+                if owned.rowcount != 1:
+                    raise RuntimeError("GTFS build lock ownership was lost")
+            for table, _ in tables:
+                conn.execute(table.delete())
+            for table, mapper in tables:
+                stats.row_counts[table.name] = _bulk_insert(
+                    conn, table, _iter_csv_rows(archive, f"{table.name}.txt"), mapper
+                )
+            if engine.dialect.name != "mysql":
+                schema.create_indexes(conn)
+                setup_search(conn)
+            values = {
+                "feed_version": feed_version,
+                "feed_start_date": feed_start,
+                "feed_end_date": feed_end,
+                "imported_at": datetime.now(UTC),
+                "generation": str(uuid4()),
+            }
+            if lock_owner is not None:
+                values.update(etag=etag, build_started_at=None, build_pid=None)
+            conn.execute(
+                sa.update(schema.feed_meta).where(schema.feed_meta.c.id == 1).values(**values)
             )
-        )
 
     stats.feed_version = feed_version
     stats.duration_seconds = time.monotonic() - started
@@ -417,11 +440,17 @@ def _iter_csv_rows(archive: zipfile.ZipFile, filename: str):
         # utf-8-sig transparently strips a leading BOM, which some GTFS
         # producers (Mecatran included, on some files) prepend.
         text_stream = io.TextIOWrapper(raw, encoding="utf-8-sig", newline="")
-        yield from csv.DictReader(text_stream)
+        reader = csv.DictReader(text_stream, strict=True)
+        if not reader.fieldnames or len(reader.fieldnames) != len(set(reader.fieldnames)):
+            raise ValueError(f"Invalid GTFS CSV header in {filename}")
+        for row in reader:
+            if None in row or any(value is None for value in row.values()):
+                raise ValueError(f"Invalid GTFS CSV row in {filename}, line {reader.line_num}")
+            yield row
 
 
 def _bulk_insert(
-    engine: Engine,
+    engine: Engine | Connection,
     table: sa.Table,
     rows: Any,
     row_mapper: Any,
@@ -435,8 +464,8 @@ def _bulk_insert(
 
     Parameters
     ----------
-    engine : sqlalchemy.engine.Engine
-        Target database.
+    engine : sqlalchemy.engine.Engine or sqlalchemy.engine.Connection
+        Database, or the shared replacement transaction's connection.
     table : sqlalchemy.Table
         Destination table.
     rows : Iterable[dict[str, str]]
@@ -453,13 +482,28 @@ def _bulk_insert(
         Total number of rows inserted.
     """
     statement = sa.insert(table)
+    required_columns = tuple(
+        column.name
+        for column in table.columns
+        if not column.nullable
+        and column.default is None
+        and column.server_default is None
+        and not (
+            column.primary_key
+            and column.autoincrement in (True, "auto")
+            and isinstance(column.type, sa.Integer)
+        )
+    )
     buffer: list[dict[str, Any]] = []
     total = 0
-    with engine.begin() as conn:
+    with (engine.begin() if isinstance(engine, Engine) else nullcontext(engine)) as conn:
         for raw_row in rows:
             mapped = row_mapper(raw_row)
             if mapped is None:
                 continue
+            for column in required_columns:
+                if mapped.get(column) in (None, ""):
+                    raise ValueError(f"Missing required GTFS value: {table.name}.{column}")
             buffer.append(mapped)
             if len(buffer) >= chunk_size:
                 conn.execute(statement, buffer)
@@ -652,6 +696,18 @@ def _map_stop_time(row: dict[str, str]) -> dict[str, Any]:
     dict[str, Any]
         Column values ready for insertion.
     """
+    for field_name in ("arrival_time", "departure_time"):
+        value = row[field_name]
+        parts = value.split(":")
+        if (
+            len(parts) != 3
+            or any(len(part) != 2 or not part.isascii() or not part.isdigit() for part in parts)
+            or int(parts[1]) > 59
+            or int(parts[2]) > 59
+        ):
+            raise ValueError(f"Invalid GTFS {field_name}")
+    if int(row["stop_sequence"]) < 0:
+        raise ValueError("GTFS stop_sequence must be nonnegative")
     return {
         "trip_id": row["trip_id"],
         "stop_id": row["stop_id"],
@@ -736,6 +792,10 @@ def _try_acquire_lock(engine: Engine, pid: int, now: datetime) -> bool:
         already holds a non-stale lock.
     """
     stale_before = now - LOCK_STALE_AFTER
+    # MySQL's generic DATETIME schema stores seconds, so use the same precision
+    # in acquisition and owner comparisons instead of assuming microseconds.
+    if engine.dialect.name == "mysql":
+        now = now.replace(microsecond=0)
     with engine.begin() as conn:
         result = conn.execute(
             sa.update(schema.feed_meta)
@@ -751,8 +811,10 @@ def _try_acquire_lock(engine: Engine, pid: int, now: datetime) -> bool:
     return result.rowcount == 1
 
 
-def _release_lock(engine: Engine) -> None:
-    """Clear the build lock unconditionally.
+def _release_lock(
+    engine: Engine, pid: int | None = None, started_at: datetime | None = None
+) -> None:
+    """Clear a build lock only when its recorded owner still matches.
 
     Called from the exception handler in :func:`ensure_ready` so a failed
     import does not wedge the lock for the full
@@ -762,13 +824,24 @@ def _release_lock(engine: Engine) -> None:
     ----------
     engine : sqlalchemy.engine.Engine
         Target database.
+    pid : int or None, optional
+        Owner process, defaulting to the current process for legacy callers.
+    started_at : datetime.datetime or None, optional
+        Exact acquisition timestamp, protecting against a reclaimed lock
+        with the same PID on another host.
     """
     with engine.begin() as conn:
-        conn.execute(
+        statement = (
             sa.update(schema.feed_meta)
             .where(schema.feed_meta.c.id == 1)
+            .where(schema.feed_meta.c.build_pid == (os.getpid() if pid is None else pid))
             .values(build_started_at=None, build_pid=None)
         )
+        if started_at is not None:
+            if engine.dialect.name == "mysql":
+                started_at = started_at.replace(microsecond=0)
+            statement = statement.where(schema.feed_meta.c.build_started_at == started_at)
+        conn.execute(statement)
 
 
 def _wait_for_lock_release(engine: Engine) -> bool:

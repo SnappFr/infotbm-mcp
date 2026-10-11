@@ -38,9 +38,10 @@ from __future__ import annotations
 
 import logging
 import unicodedata
+from contextlib import nullcontext
 
 import sqlalchemy as sa
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 
 logger = logging.getLogger("infotbm_mcp.db.search")
 
@@ -76,7 +77,7 @@ def normalize_name(text: str) -> str:
     return " ".join(collapsed.split())
 
 
-def setup_search(engine: Engine) -> None:
+def setup_search(engine: Engine | Connection) -> None:
     """Build the engine-specific search structure, best-effort.
 
     Meant to be called once, right after :func:`infotbm_mcp.db.loader.import_gtfs`
@@ -87,26 +88,36 @@ def setup_search(engine: Engine) -> None:
 
     Parameters
     ----------
-    engine : sqlalchemy.engine.Engine
-        Target database, freshly loaded with stop data.
+    engine : sqlalchemy.engine.Engine or sqlalchemy.engine.Connection
+        Target database or the shared atomic import connection. MySQL setup
+        must receive an Engine before replacement because its DDL commits.
     """
     dialect = engine.dialect.name
     try:
-        if dialect == "sqlite":
-            _setup_sqlite_fts(engine)
-        elif dialect == "postgresql":
-            _setup_postgres_trgm(engine)
-        elif dialect == "mysql":
-            _setup_mysql_fulltext(engine)
-        else:
-            logger.info("No specialised search strategy for dialect %r, using LIKE", dialect)
+        # PostgreSQL errors abort the current transaction; a savepoint lets
+        # optional search setup fail without aborting dataset publication.
+        with (engine.begin_nested() if isinstance(engine, Connection) else nullcontext()):
+            if dialect == "sqlite":
+                _setup_sqlite_fts(engine)
+            elif dialect == "postgresql":
+                _setup_postgres_trgm(engine)
+            elif dialect == "mysql":
+                if isinstance(engine, Connection):
+                    raise ValueError("MySQL search DDL must precede the import transaction")
+                _setup_mysql_fulltext(engine)
+            else:
+                logger.info("No specialised search strategy for dialect %r, using LIKE", dialect)
     except Exception as exc:  # noqa: BLE001 - any backend failure must degrade, not raise
+        if dialect == "sqlite" and isinstance(engine, Connection):
+            # A failed rebuild must never publish a new dataset alongside an
+            # old search mirror. Removing it selects the coherent LIKE path.
+            engine.execute(sa.text(f"DROP TABLE IF EXISTS {_SQLITE_FTS_TABLE}"))
         logger.warning(
             "Could not build the %s search index, falling back to LIKE: %s", dialect, exc
         )
 
 
-def _setup_sqlite_fts(engine: Engine) -> None:
+def _setup_sqlite_fts(engine: Engine | Connection) -> None:
     """Create and populate the SQLite FTS5 virtual table.
 
     Parameters
@@ -119,7 +130,7 @@ def _setup_sqlite_fts(engine: Engine) -> None:
     sqlalchemy.exc.OperationalError
         If the SQLite build lacks the FTS5 extension.
     """
-    with engine.begin() as conn:
+    with (engine.begin() if isinstance(engine, Engine) else nullcontext(engine)) as conn:
         # Rebuilt from scratch on every call: stops.txt is fully replaced on
         # each GTFS re-import, so there is no incremental state worth keeping.
         conn.execute(sa.text(f"DROP TABLE IF EXISTS {_SQLITE_FTS_TABLE}"))
@@ -137,7 +148,7 @@ def _setup_sqlite_fts(engine: Engine) -> None:
         )
 
 
-def _setup_postgres_trgm(engine: Engine) -> None:
+def _setup_postgres_trgm(engine: Engine | Connection) -> None:
     """Enable ``pg_trgm`` and index ``stops.name_normalized`` with it.
 
     Parameters
@@ -151,7 +162,7 @@ def _setup_postgres_trgm(engine: Engine) -> None:
         If the current role cannot ``CREATE EXTENSION`` (for example on some
         managed hosting without superuser access).
     """
-    with engine.begin() as conn:
+    with (engine.begin() if isinstance(engine, Engine) else nullcontext(engine)) as conn:
         conn.execute(sa.text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
         conn.execute(
             sa.text(
