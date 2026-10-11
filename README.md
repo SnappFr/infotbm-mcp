@@ -22,7 +22,7 @@ géré avec [uv](https://docs.astral.sh/uv/).
 | 🔎 Recherche d'arrêt par nom | Par nom, par code ou par position GPS, aucun identifiant GTFS requis |
 | 🕐 Départs temps réel | Données SIRI-Lite en direct, fusionnées sur tous les quais d'un arrêt |
 | 📅 Horaires théoriques | Premier et dernier départ pour n'importe quelle date couverte par le flux |
-| 🧭 Recherche de trajet | Trajets directs ou avec une correspondance entre deux arrêts, d'après l'horaire théorique |
+| 🧭 Recherche de trajet | Horaire théorique, départ ou arrivée souhaitée, zéro à trois correspondances et marche estimée configurable |
 | 🚋 Exploration des lignes | Toutes les lignes, et tous les arrêts desservis, sens par sens |
 | 📍 Position des véhicules | Où se trouve un tram, un bus ou un bateau maintenant, éventuellement près d'un arrêt |
 | ⚠️ Perturbations | Les alertes en cours, publiées par ligne, filtrables par arrêt |
@@ -62,8 +62,10 @@ fois.
 
 ## 🔧 Outils
 
-Onze outils MCP, qui renvoient tous du texte brut (environ un tiers des
-tokens du JSON, et ça se relit tel quel).
+Onze outils MCP, qui conservent une réponse en texte lisible et ajoutent un
+résultat structuré : données, état des sources, dates d'observation et de
+récupération, et motif de repli quand il existe. Une source indisponible
+n'est donc plus confondue avec une réponse vide valide.
 
 | Outil | Paramètres | Description |
 | --- | --- | --- |
@@ -72,7 +74,7 @@ tokens du JSON, et ça se relit tel quel).
 | `list_lines` | `mode` | Toutes les lignes, groupées par mode (`tram`, `bus`, `boat`) |
 | `line_stops` | `line`, `direction` | Les arrêts desservis par une ligne, dans l'ordre, sens par sens |
 | `timetable` | `stop`, `service_date`, `line`, `direction`, `limit` | Horaire théorique à un arrêt pour une date donnée (par défaut le jour de service en cours, qui reste hier avant 4h du matin), avec premier et dernier départ |
-| `plan_trip` | `origin`, `destination`, `departure_time`, `service_date`, `limit` | Trajets concrets entre deux arrêts, directs ou avec une correspondance, classés par heure d'arrivée : ligne, sens, arrêts de montée et de descente, attente à la correspondance, durée totale ; quand plus rien ne roule ce jour-là, propose les premiers trajets du jour de service suivant, en le signalant |
+| `plan_trip` | `origin`, `destination`, `departure_time`, `arrival_time`, `service_date`, `limit`, `min_transfer_seconds`, `max_walk_meters`, `walking_speed_mps`, `max_transfers` | Trajets théoriques avec zéro à trois correspondances, départ ou arrivée souhaitée, marche estimée et alertes sur les lignes empruntées ; départ et arrivée souhaités sont mutuellement exclusifs |
 | `vehicle_positions` | `line`, `near_stop` | Position actuelle des véhicules, filtrable par ligne ou par proximité |
 | `service_alerts` | `line`, `stop` | Les perturbations en cours sur le réseau ; `stop` restreint aux lignes qui desservent cet arrêt (et à toute alerte qui nomme l'arrêt directement) |
 | `bike_stations` | `near`, `latitude`, `longitude`, `radius_m`, `limit` | Stations V³ (VCub) : vélos disponibles (classiques/électriques) et bornes libres ; nécessite `BM_API_TOKEN` |
@@ -85,21 +87,35 @@ nom d'arrêt comme « Quinconces » couvre plusieurs quais ; le serveur le
 résout vers le groupe de quais qu'un voyageur a réellement en tête, et les
 interroge tous d'un coup. La résolution tolère accents et casse, donc
 « Begles » retrouve « Bègles » sans avoir à taper l'accent.
+Un nom partiel correspondant à plusieurs lieux renvoie des alternatives
+avec leurs identifiants ; le serveur ne choisit plus le lieu le plus court
+à écrire.
 
 Le service GTFS tourne après minuit : les derniers trams de la nuit sont
 listés sous la date de service de la veille. Sans `service_date` explicite,
 `timetable` affiche donc encore hier avant 4h du matin plutôt que de montrer
 une journée qui vient à peine de commencer.
 
-`plan_trip` cherche dans l'horaire théorique les trajets directs et ceux à
-une seule correspondance, sur une fenêtre de deux heures à partir du premier
-départ possible. Une correspondance se fait au même arrêt ou entre deux
-quais d'une même station, avec au moins deux minutes de battement (le flux
-ne publie pas de `transfers.txt`). Sans `departure_time`, la recherche part
-de maintenant ; une heure avant 4h du matin désigne la nuit qui suit la date
-de service, comme dans le flux. Les trajets à deux correspondances ou plus
-ne sont pas cherchés, et les horaires sont théoriques : un coup d'œil à
-`next_departures` avant de partir reste utile.
+`plan_trip` garde une correspondance maximum par défaut. `max_transfers`
+autorise explicitement zéro à trois changements. Le battement
+`min_transfer_seconds` (120 s par défaut) s'ajoute à la marche estimée entre
+quais. `max_walk_meters=0` désactive la marche vers un arrêt indépendant,
+mais permet les quais d'une même station dans une limite de 250 m ; une
+valeur positive définit la limite pour toutes les marches. L'estimation
+multiplie la distance géographique par 1,3 et utilise
+`walking_speed_mps=1.4` m/s par défaut. Elle ne connaît ni passages piétons,
+ni obstacles, ni cheminements accessibles.
+
+`arrival_time` fixe une heure d'arrivée souhaitée et privilégie le départ
+le plus tardif compatible ; il ne peut pas être combiné avec
+`departure_time`. Sans l'un ni l'autre, la recherche part de maintenant.
+Une heure avant 4h du matin désigne la nuit qui suit la date de service.
+La recherche est plafonnée en durée et en nombre de candidats ; les
+plafonds, les états des sources et les réglages d'exploitation sont décrits
+dans [Reliability and operations](docs/reliability-and-operations.md).
+Les alertes des lignes empruntées sont affichées, mais les horaires restent
+théoriques : une alerte ne confirme pas à elle seule l'annulation d'une
+course, et `next_departures` reste utile avant de partir.
 
 Quand SIRI-Lite ne répond rien pour un arrêt (feed temps réel silencieux ou
 en panne), `next_departures` ne renvoie pas une page vide : il calcule un
@@ -121,10 +137,9 @@ récupérer un instantanément, avant même que le cache GTFS ait été construi
 | `around_here` | `latitude`, `longitude`, `radius_m` | « Qu'est-ce que je peux attraper d'où je suis ? » |
 | `plan_route` | `origin`, `destination` | « Comment je vais de A à B ? » |
 
-`plan_route` s'appuie sur `plan_trip`, qui ne cherche que les trajets
-directs ou à une correspondance : le prompt demande au modèle de vérifier le
-premier départ en temps réel, et d'admettre quand les données ne donnent
-aucun trajet plutôt que d'inventer une correspondance.
+`plan_route` s'appuie sur `plan_trip`, avec une correspondance maximum par
+défaut. Le prompt demande au modèle de vérifier le premier départ en temps
+réel, et d'admettre quand les données ne donnent aucun trajet.
 
 ---
 
@@ -165,13 +180,17 @@ besoin (une trentaine de secondes), jamais au démarrage. Les rafraîchissements
 coûtent peu : le serveur compare l'ETag amont avec une requête `HEAD`
 plutôt que de retélécharger le flux. L'endpoint Mecatran répond toujours
 `200 OK` et ignore `If-None-Match`, donc un `GET` conditionnel n'est pas une
-option.
+option. Le remplacement est transactionnel : un import invalide garde le
+dernier jeu de données valide. Un rafraîchissement avec cache disponible
+travaille en arrière-plan ; les erreurs d'import déclenchent un délai de
+reprise progressif plutôt qu'un nouveau téléchargement à chaque question.
 
 ### Limites connues
 
-- Pas de calcul d'itinéraire complet : `plan_trip` se limite aux trajets
-  directs ou à une correspondance, sur l'horaire théorique, sans marche à
-  pied entre arrêts distincts (`transfers.txt` est absent du flux).
+- Pas de calcul d'itinéraire exhaustif : `plan_trip` utilise l'horaire
+  théorique, trois correspondances maximum et des plafonds de recherche.
+  La marche est estimée à partir des coordonnées, sans `transfers.txt` ni
+  données de cheminement ou garantie d'accessibilité.
 - Les perturbations sont publiées par ligne, jamais par arrêt.
 - Le taux de remplissage des véhicules n'est jamais remonté par le flux.
 - `park_and_ride` distingue P+R et parking payant ordinaire par le champ
@@ -228,6 +247,13 @@ port utiliserait le serveur (et donc les flux amont) sans restriction.
 L'endpoint `GET /health` reste volontairement accessible sans jeton, pour une
 sonde de vivacité : il répond `200` avec `{"status": "ok", "version": ...}`
 sans toucher au cache GTFS ni au réseau.
+`GET /ready` est également public et inspecte la disponibilité locale sans
+appel amont : `200` si un jeu GTFS est disponible et sa période connue n'est
+pas expirée, `503` sinon. Avant le premier appel qui initialise le cache,
+la sonde renvoie `503`. `GET /metrics`
+renvoie des compteurs JSON, protégés par le même jeton lorsque celui-ci est
+configuré. Le détail des sondes et des protections figure dans
+[Reliability and operations](docs/reliability-and-operations.md).
 
 ### Déploiement Docker
 
@@ -252,7 +278,12 @@ et `INFOTBM_CACHE_DIR=/data` (à monter en volume pour garder l'archive GTFS et
 le cache SQLite d'un redémarrage à l'autre) ; le conteneur tourne sous un
 utilisateur non root et expose `HEALTHCHECK` sur `/health`. Les autres
 variables du tableau ci-dessous (`DATABASE_URL`, `BM_API_TOKEN`,
-`INFOTBM_HTTP_TOKEN`...) se passent pareil, en `-e`.
+`INFOTBM_HTTP_TOKEN`...) se passent pareil, en `-e`. Cela inclut
+`INFOTBM_GTFS_RETRY_SECONDS`, `INFOTBM_UPSTREAM_CONCURRENCY`,
+`INFOTBM_HTTP_RATE_LIMIT` et `INFOTBM_TRUSTED_PROXIES`. Le health check suit
+`INFOTBM_PORT`. L'image et l'exemple public Compose activent une limite de
+120 requêtes par minute et par client ; le serveur lancé hors conteneur
+laisse cette limite désactivée par défaut.
 
 Pour construire l'image soi-même plutôt que d'utiliser celle déjà publiée :
 
@@ -286,11 +317,15 @@ Toute la configuration passe par des variables d'environnement, lues dans
 | `INFOTBM_ALERTS_TTL` | `30` | Durée de cache, en secondes, d'une réponse de perturbations GTFS-RT |
 | `INFOTBM_HTTP_TIMEOUT` | `30` | Timeout par requête, en secondes, pour tous les appels amont |
 | `INFOTBM_GTFS_CHECK_INTERVAL` | `3600` | Intervalle minimal, en secondes, entre deux vérifications de fraîcheur du flux GTFS statique (`0` = à chaque appel d'outil) |
+| `INFOTBM_GTFS_RETRY_SECONDS` | `60` | Délai initial après un échec de rafraîchissement ; progression exponentielle, variation aléatoire de ±10 % et plafond final 900 s |
+| `INFOTBM_UPSTREAM_CONCURRENCY` | `8` | Nombre maximum de requêtes HTTP asynchrones amont simultanées par processus ; ne couvre pas le téléchargement GTFS synchrone |
+| `INFOTBM_HTTP_RATE_LIMIT` | `0` | Requêtes par minute et par client en HTTP (`0` désactive) ; limite globale par processus égale à dix fois cette valeur ; sondes exclues |
+| `INFOTBM_TRUSTED_PROXIES` | vide | CIDR de proxies séparés par des virgules autorisés à fournir `X-Forwarded-For` ; vide signifie que seul le pair réseau compte |
 | `INFOTBM_LOG_LEVEL` | `INFO` | Niveau de log, affiché en couleur sur stderr |
 | `INFOTBM_TRANSPORT` | `stdio` | Transport MCP au démarrage : `stdio` ou `http` (voir Transport HTTP ci-dessus) |
 | `INFOTBM_HOST` | `127.0.0.1` | Interface d'écoute du transport HTTP, ignorée en stdio |
 | `INFOTBM_PORT` | `8000` | Port d'écoute du transport HTTP, ignoré en stdio |
-| `INFOTBM_HTTP_TOKEN` | non définie | Jeton `Bearer` exigé sur l'endpoint MCP en transport HTTP (`/health` reste public) ; ignoré en stdio |
+| `INFOTBM_HTTP_TOKEN` | non définie | Jeton `Bearer` exigé en HTTP, métriques comprises (`/health` et `/ready` restent publics) ; ignoré en stdio |
 
 Temps d'import mesurés sur le flux complet, un processus par backend :
 
