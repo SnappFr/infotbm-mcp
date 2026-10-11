@@ -1,19 +1,9 @@
-"""Journey planning over the GTFS static timetable: direct trips and one transfer.
+"""Bounded scheduled journeys, with optional walking and up to three changes.
 
-This is deliberately not a routing engine. It answers "which vehicles get me
-from here to there after this time" for the two shapes a passenger actually
-takes on a tram-and-bus network: one vehicle, or two with a change in
-between. Anything needing two changes is rare enough on TBM, and costly
-enough to search, that it is left out rather than half-supported.
-
-The search is bounded by construction. Only trips calling at an origin
-platform within a time window, and trips calling at a destination platform
-shortly after, are ever read; the transfer stops are wherever those two sets
-of trips meet. Three indexed queries fetch everything, and the matching
-happens in Python on a few thousand rows at most.
-
-Like :mod:`infotbm_mcp.sources.gtfs_static`, nothing here triggers a download
-or an import, and nothing here knows about MCP.
+Search expands only trips serving a bounded frontier within a service-day
+time window. Explicit row, trip and label budgets keep dense feeds bounded;
+results describe the searched subset rather than an exhaustive routing engine.
+Nothing here triggers a download or an import, or knows about MCP.
 """
 
 from __future__ import annotations
@@ -21,11 +11,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date as DateType
+from math import ceil, cos, isfinite, radians
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
 from infotbm_mcp.db import schema
+from infotbm_mcp.geo import haversine_m
 from infotbm_mcp.models import (
     ROUTE_TYPE_TO_MODE,
     Itinerary,
@@ -36,16 +28,26 @@ from infotbm_mcp.models import (
 )
 from infotbm_mcp.sources.gtfs_static import _active_service_ids, _stop_ids_in_scope_many
 
-#: Shortest change the planner will offer. The feed has no transfers.txt, so
-#: there is no per-stop figure to read; two minutes is enough to cross a
-#: platform or a street at a TBM interchange, and a tighter connection that a
-#: one-minute delay breaks is worse than a slightly later arrival.
+#: Default transfer buffer, added to estimated platform walking time because
+#: no transfers.txt or pathway data supplies interchange-specific timing.
 MIN_TRANSFER_S = 120
 #: How far past the first possible departure the search looks. A ride across
 #: the whole network takes about an hour and a half, so two hours of
 #: departures covers every useful option while bounding how many trips are
 #: read on a 2M-row stop_times table.
 SEARCH_WINDOW_S = 2 * 3600
+MAX_TRIPS_PER_ROUND = 256
+MAX_CALL_ROWS = 16384
+MAX_FRONTIER_STOPS = 128
+MAX_TRANSFER_STOPS = 1024
+MAX_LABELS = 2048
+MAX_CONNECTIONS_PER_STOP = 512
+MAX_EXPANSIONS_PER_ROUND = 32768
+MAX_TRANSFERS = 3
+# Straight-line coordinates lack street/pathway data. A modest detour factor
+# gives a walking estimate, never a claim of accessible or obstacle-free routing.
+WALK_DISTANCE_FACTOR = 1.3
+DEFAULT_PLATFORM_WALK_M = 250
 
 
 @dataclass(frozen=True)
@@ -60,6 +62,8 @@ class _Call:
     station: str
     arrival: int
     departure: int
+    lat: float | None
+    lon: float | None
 
 
 @dataclass(frozen=True)
@@ -77,6 +81,8 @@ def _calls_at(
     services: set[str],
     earliest: str,
     latest: str | None,
+    *,
+    arrive_by: bool = False,
 ) -> set[str]:
     """Collect the trips calling at some platforms within a time range.
 
@@ -90,12 +96,17 @@ def _calls_at(
         Active ``service_id`` values on the service date.
     earliest, latest : str
         Bounds on ``departure_time``, as GTFS text; `latest` may be None.
+    arrive_by : bool
+        Compare arrival times and prioritize latest arrivals when true.
 
     Returns
     -------
     set of str
-        Matching ``trip_id`` values.
+        Matching ``trip_id`` values, capped at MAX_TRIPS_PER_ROUND.
     """
+    time_column = (
+        schema.stop_times.c.arrival_time if arrive_by else schema.stop_times.c.departure_time
+    )
     statement = (
         sa.select(schema.stop_times.c.trip_id)
         .select_from(
@@ -105,12 +116,18 @@ def _calls_at(
         )
         .where(
             schema.stop_times.c.stop_id.in_(list(stop_ids)),
-            schema.stop_times.c.departure_time >= earliest,
+            time_column >= earliest,
             schema.trips.c.service_id.in_(services),
         )
     )
     if latest is not None:
-        statement = statement.where(schema.stop_times.c.departure_time <= latest)
+        statement = statement.where(time_column <= latest)
+    # GROUP BY bounds complete trip IDs rather than arbitrary calls of a loop.
+    aggregate = sa.func.max(time_column) if arrive_by else sa.func.min(time_column)
+    statement = statement.group_by(schema.stop_times.c.trip_id).order_by(
+        aggregate.desc() if arrive_by else aggregate,
+        schema.stop_times.c.trip_id,
+    ).limit(MAX_TRIPS_PER_ROUND)
     return {row.trip_id for row in conn.execute(statement)}
 
 
@@ -155,7 +172,7 @@ def _first_departure(
 def _load_trips(
     conn: sa.Connection, trip_ids: set[str]
 ) -> tuple[dict[str, list[_Call]], dict[str, dict]]:
-    """Read every call of the given trips, and what each trip is.
+    """Read a bounded set of complete trips and their route details.
 
     Parameters
     ----------
@@ -176,7 +193,7 @@ def _load_trips(
         return calls, info
     wanted = sorted(trip_ids)
 
-    rows = conn.execute(
+    rows = list(conn.execute(
         sa.select(
             schema.stop_times.c.trip_id,
             schema.stop_times.c.stop_sequence,
@@ -185,6 +202,8 @@ def _load_trips(
             schema.stop_times.c.departure_time,
             schema.stops.c.stop_name,
             schema.stops.c.parent_station,
+            schema.stops.c.stop_lat,
+            schema.stops.c.stop_lon,
         )
         .select_from(
             schema.stop_times.join(
@@ -193,7 +212,12 @@ def _load_trips(
         )
         .where(schema.stop_times.c.trip_id.in_(wanted))
         .order_by(schema.stop_times.c.trip_id, schema.stop_times.c.stop_sequence)
-    )
+        .limit(MAX_CALL_ROWS + 1)
+    ))
+    if len(rows) > MAX_CALL_ROWS:
+        # Never infer a terminus from a trip cut short by the row budget.
+        truncated_trip = rows[-1].trip_id
+        rows = [row for row in rows[:MAX_CALL_ROWS] if row.trip_id != truncated_trip]
     for row in rows:
         calls.setdefault(row.trip_id, []).append(
             _Call(
@@ -203,6 +227,8 @@ def _load_trips(
                 station=row.parent_station or row.stop_id,
                 arrival=gtfs_seconds(row.arrival_time),
                 departure=gtfs_seconds(row.departure_time),
+                lat=row.stop_lat,
+                lon=row.stop_lon,
             )
         )
 
@@ -261,6 +287,289 @@ def _leg(ride: _Ride, info: dict, calls: list[_Call]) -> TripLeg:
     )
 
 
+def _walking_seconds(first: _Call, second: _Call, maximum: float, speed: float) -> int | None:
+    """Estimate a bounded platform walk, rejecting unknown nearby geometry.
+
+    Parameters
+    ----------
+    first, second : _Call
+        Alighting and boarding platforms.
+    maximum, speed : float
+        Maximum estimated walk distance and metres per second.
+
+    Returns
+    -------
+    int or None
+        Rounded-up walking seconds, or None for an unsupported connection.
+    """
+    if first.stop_id == second.stop_id:
+        return 0
+    if None in (first.lat, first.lon, second.lat, second.lon):
+        return None
+    same_station = first.station == second.station
+    if not same_station and maximum == 0:
+        return None
+    bound = maximum if maximum > 0 else DEFAULT_PLATFORM_WALK_M
+    distance = WALK_DISTANCE_FACTOR * haversine_m(
+        first.lat, first.lon, second.lat, second.lon
+    )
+    return ceil(distance / speed) if distance <= bound else None
+
+
+def _transfer_stops(conn: sa.Connection, frontier: list[_Call], maximum: float) -> list[str]:
+    """Find a capped set of sibling or geographically nearby boarding stops.
+
+    Parameters
+    ----------
+    conn : sqlalchemy.Connection
+        Open cache connection.
+    frontier : list of _Call
+        At most MAX_FRONTIER_STOPS reached platforms.
+    maximum : float
+        Nearby walking distance; zero permits sibling platforms only.
+
+    Returns
+    -------
+    list of str
+        Bounded candidate platform identifiers; exact walking tests follow.
+    """
+    stations = {call.station for call in frontier}
+    clauses = [
+        schema.stops.c.stop_id.in_([call.stop_id for call in frontier]),
+        schema.stops.c.parent_station.in_(sorted(stations)),
+    ]
+    if maximum > 0:
+        for call in frontier:
+            if call.lat is None or call.lon is None:
+                continue
+            latitude_delta = maximum / 111_000
+            longitude_delta = latitude_delta / max(0.01, cos(radians(call.lat)))
+            clauses.append(sa.and_(
+                schema.stops.c.stop_lat.between(call.lat - latitude_delta,
+                                               call.lat + latitude_delta),
+                schema.stops.c.stop_lon.between(call.lon - longitude_delta,
+                                               call.lon + longitude_delta),
+            ))
+    return list(conn.execute(
+        sa.select(schema.stops.c.stop_id)
+        .where(sa.or_(*clauses), schema.stops.c.location_type == 0)
+        .order_by(sa.case((schema.stops.c.stop_id.in_(
+            [call.stop_id for call in frontier]
+        ), 0), else_=1), schema.stops.c.stop_id).limit(MAX_TRANSFER_STOPS)
+    ).scalars())
+
+
+def _path_key(rides: list[_Ride], arrive_by: bool) -> tuple:
+    """Rank labels consistently in forward or arrival-deadline searches.
+
+    Parameters
+    ----------
+    rides : list of _Ride
+        Chronologically ordered path.
+    arrive_by : bool
+        Whether the latest departure has priority.
+
+    Returns
+    -------
+    tuple
+        Stable ranking, including platform IDs for looped trips.
+    """
+    arrival, departure = rides[-1].alight.arrival, rides[0].board.departure
+    priority = (-departure, len(rides), arrival) if arrive_by else (
+        arrival, len(rides), -departure
+    )
+    return (*priority, rides[0].alight.arrival, tuple(
+        (ride.trip_id, ride.board.seq, ride.alight.seq) for ride in rides
+    ))
+
+
+def _prune_labels(paths: list[list[_Ride]], arrive_by: bool) -> list[list[_Ride]]:
+    """Retain bounded Pareto labels at each reached platform.
+
+    Parameters
+    ----------
+    paths : list of list of _Ride
+        Candidate paths of one transfer round.
+    arrive_by : bool
+        Whether the frontier is the path's first boarding.
+
+    Returns
+    -------
+    list of list of _Ride
+        Paths with useful arrival/departure tradeoffs, at most MAX_LABELS.
+    """
+    kept: dict[str, list[list[_Ride]]] = {}
+    count = 0
+    for path in sorted(paths, key=lambda rides: _path_key(rides, arrive_by)):
+        boundary = path[0].board if arrive_by else path[-1].alight
+        others = kept.setdefault(boundary.stop_id, [])
+        if any(
+            other[0].board.departure >= path[0].board.departure
+            and other[-1].alight.arrival <= path[-1].alight.arrival
+            # A path using a different last vehicle may continue on a line
+            # that this one cannot change to, so route history matters.
+            and tuple(ride.trip_id for ride in other) == tuple(ride.trip_id for ride in path)
+            for other in others
+        ):
+            continue
+        others.append(path)
+        count += 1
+        if count >= MAX_LABELS:
+            break
+    return [path for group in kept.values() for path in group]
+
+
+def _search_paths(
+    conn: sa.Connection,
+    origins: set[str],
+    destinations: set[str],
+    services: set[str],
+    start: int,
+    end: int,
+    margin: int,
+    maximum_walk: float,
+    walking_speed: float,
+    max_transfers: int,
+    arrive_by: bool,
+) -> tuple[list[list[_Ride]], dict[str, list[_Call]], dict[str, dict]]:
+    """Expand a capped frontier for at most four vehicle rides.
+
+    Parameters
+    ----------
+    conn : sqlalchemy.Connection
+        Open cache connection.
+    origins, destinations, services : set of str
+        Endpoints and active services.
+    start, end, margin : int
+        Service-day search bounds and transfer buffer, in seconds.
+    maximum_walk, walking_speed : float
+        Walking constraints.
+    max_transfers : int
+        Zero through three allowed changes.
+    arrive_by : bool
+        Expand backward from destinations when true.
+
+    Returns
+    -------
+    tuple
+        Complete paths, loaded calls, and route metadata.
+    """
+    calls: dict[str, list[_Call]] = {}
+    info: dict[str, dict] = {}
+    labels: list[list[_Ride]] = []
+    completed: list[list[_Ride]] = []
+    endpoints = destinations if arrive_by else origins
+    for depth in range(max_transfers + 1):
+        if depth == 0:
+            stop_ids = sorted(endpoints)[:MAX_FRONTIER_STOPS]
+            boundaries: dict[str, _Call] = {}
+        else:
+            boundaries = {}
+            for path in labels:
+                call = path[0].board if arrive_by else path[-1].alight
+                if len(boundaries) < MAX_FRONTIER_STOPS or call.stop_id in boundaries:
+                    boundaries[call.stop_id] = call
+            labels = [path for path in labels if (
+                path[0].board if arrive_by else path[-1].alight
+            ).stop_id in boundaries]
+            if not boundaries:
+                break
+            stop_ids = _transfer_stops(conn, list(boundaries.values()), maximum_walk)
+        trip_ids = _calls_at(conn, stop_ids, services, gtfs_text(start), gtfs_text(end),
+                            arrive_by=arrive_by)
+        new_calls, new_info = _load_trips(conn, trip_ids - calls.keys())
+        calls.update(new_calls)
+        info.update(new_info)
+        # Index connection calls once, rather than scanning every trip per label.
+        available: dict[str, list[tuple[str, int]]] = {}
+        stop_id_set = set(stop_ids)
+        for trip_id in sorted(trip_ids):
+            if trip_id not in info:
+                continue
+            for index, call in enumerate(calls.get(trip_id, [])):
+                time = call.arrival if arrive_by else call.departure
+                if call.stop_id in stop_id_set and start <= time <= end:
+                    available.setdefault(call.stop_id, []).append((trip_id, index))
+        connections: dict[str, list[tuple[str, int, int]]] = {}
+        if depth:
+            for stop_id, boundary in boundaries.items():
+                choices = []
+                for entries in available.values():
+                    for trip_id, index in entries:
+                        walk = _walking_seconds(boundary, calls[trip_id][index],
+                                                maximum_walk, walking_speed)
+                        if walk is not None:
+                            choices.append((trip_id, index, walk))
+                choices.sort(key=lambda choice: (
+                    -calls[choice[0]][choice[1]].arrival if arrive_by else
+                    calls[choice[0]][choice[1]].departure,
+                    choice[0], choice[1],
+                ))
+                connections[stop_id] = choices[:MAX_CONNECTIONS_PER_STOP]
+        next_labels: list[list[_Ride]] = []
+        expansions = 0
+        for path in labels if depth else [[]]:
+            boundary = (path[0].board if arrive_by else path[-1].alight) if path else None
+            choices = connections.get(boundary.stop_id, []) if boundary else [
+                (trip_id, index, 0) for entries in available.values()
+                for trip_id, index in entries
+            ]
+            for trip_id, index, walk in choices:
+                expansions += 1
+                if expansions > MAX_EXPANSIONS_PER_ROUND:
+                    break
+                trip_calls = calls[trip_id]
+                connection = trip_calls[index]
+                if path:
+                    adjacent = path[0] if arrive_by else path[-1]
+                    if trip_id in {ride.trip_id for ride in path}:
+                        continue
+                    if info[trip_id]["route_id"] == info[adjacent.trip_id]["route_id"]:
+                        continue
+                    ready = margin + walk
+                    if arrive_by and connection.arrival + ready > boundary.departure:
+                        continue
+                    if not arrive_by and connection.departure < boundary.arrival + ready:
+                        continue
+                indexes = (
+                    range(index - 1, -1, -1) if arrive_by else
+                    range(index + 1, len(trip_calls))
+                )
+                for other_index in indexes:
+                    expansions += 1
+                    if expansions > MAX_EXPANSIONS_PER_ROUND:
+                        break
+                    other = trip_calls[other_index]
+                    board, alight = (other, connection) if arrive_by else (connection, other)
+                    if board.departure < start or alight.arrival > end + (
+                        0 if arrive_by else SEARCH_WINDOW_S
+                    ) or alight.arrival < board.departure:
+                        continue
+                    ride = _Ride(trip_id, board, alight)
+                    extended = [ride, *path] if arrive_by else [*path, ride]
+                    endpoint = (
+                        board.stop_id in origins if arrive_by else
+                        alight.stop_id in destinations
+                    )
+                    if endpoint:
+                        completed.append(extended)
+                    elif depth < max_transfers:
+                        next_labels.append(extended)
+                    # Cap temporary expansion as well as the retained labels.
+                    if len(next_labels) >= MAX_LABELS or len(completed) >= MAX_LABELS:
+                        break
+                if (len(next_labels) >= MAX_LABELS or len(completed) >= MAX_LABELS
+                        or expansions > MAX_EXPANSIONS_PER_ROUND):
+                    break
+            if (len(next_labels) >= MAX_LABELS or len(completed) >= MAX_LABELS
+                    or expansions > MAX_EXPANSIONS_PER_ROUND):
+                break
+        labels = _prune_labels(next_labels, arrive_by)
+        if len(completed) >= MAX_LABELS:
+            break
+    return completed, calls, info
+
+
 def plan_trips(
     engine: Engine,
     origin_ids: Sequence[str],
@@ -268,8 +577,14 @@ def plan_trips(
     service_date: DateType,
     after: str,
     limit: int = 3,
+    *,
+    min_transfer_seconds: int | None = None,
+    max_walk_meters: float = 0,
+    walking_speed_mps: float = 1.4,
+    max_transfers: int = 1,
+    arrive_by: bool = False,
 ) -> list[Itinerary]:
-    """Find the earliest-arriving journeys between two sets of platforms.
+    """Find bounded journeys leaving after a time or arriving by a deadline.
 
     Parameters
     ----------
@@ -285,22 +600,52 @@ def plan_trips(
         is half past midnight the following night).
     limit : int, default 3
         Maximum number of itineraries returned.
+    min_transfer_seconds : int or None
+        Buffer in addition to estimated walking time. None uses MIN_TRANSFER_S.
+    max_walk_meters : float, default 0
+        Maximum estimated nearby-stop walking distance, up to 2000 metres.
+        Zero disables unrelated-stop walks and permits sibling platform walks
+        up to DEFAULT_PLATFORM_WALK_M. Coordinates are estimates only.
+    walking_speed_mps : float, default 1.4
+        Positive walking speed used with a conservative distance detour factor.
+    max_transfers : int, default 1
+        Maximum vehicle changes, between zero and three.
+    arrive_by : bool, default False
+        Treat ``after`` as an arrival deadline and prefer latest departures.
 
     Returns
     -------
     list[Itinerary]
-        Itineraries ordered by arrival time, a direct trip before a transfer
-        arriving at the same time, then the later departure first. An option
+        Depart-after results prioritize earliest arrival, then fewer changes,
+        then latest departure. Arrival-by results prioritize latest departure,
+        then fewer changes, then earliest arrival. An option
         that leaves no later, arrives no earlier and changes no less often
         than one already listed is dropped, so every entry is a real
         alternative. Empty when the two stops overlap or nothing connects
-        them within :data:`SEARCH_WINDOW_S` of the first departure.
+        them within the bounded time window and search budgets. Forward
+        boarding spans two hours from the first real departure, allowing up
+        to another two hours to arrive. Arrival-by searches four hours before
+        the last destination arrival at or before the deadline. Dense feeds
+        can exceed the budgets; the searched subset is not exhaustive.
 
     Raises
     ------
     ValueError
-        If any stop id does not exist in the cache.
+        If a stop id is unknown or routing options are invalid.
     """
+    margin = MIN_TRANSFER_S if min_transfer_seconds is None else min_transfer_seconds
+    if not isinstance(margin, int) or isinstance(margin, bool) or not 0 <= margin <= 3600:
+        raise ValueError("min_transfer_seconds must be between 0 and 3600")
+    if not isfinite(max_walk_meters) or not 0 <= max_walk_meters <= 2000:
+        raise ValueError("max_walk_meters must be between 0 and 2000")
+    if not isfinite(walking_speed_mps) or not 0 < walking_speed_mps <= 5:
+        raise ValueError("walking_speed_mps must be greater than 0 and at most 5")
+    if not isinstance(max_transfers, int) or isinstance(max_transfers, bool) or not (
+        0 <= max_transfers <= MAX_TRANSFERS
+    ):
+        raise ValueError("max_transfers must be between 0 and 3")
+    if limit <= 0:
+        return []
     origins = set(_stop_ids_in_scope_many(engine, origin_ids))
     destinations = set(_stop_ids_in_scope_many(engine, destination_ids))
     if not origins or not destinations or origins & destinations:
@@ -311,90 +656,39 @@ def plan_trips(
         return []
 
     with engine.connect() as conn:
-        # Anchor the window on the first real departure rather than on the
-        # requested time, so a query at 00:00 or during a service gap still
-        # finds the first vehicles instead of an empty window.
-        anchor = _first_departure(conn, sorted(origins), services, after)
-        if anchor is None:
-            return []
-        start = gtfs_seconds(anchor)
-        end = start + SEARCH_WINDOW_S
-        origin_trips = _calls_at(conn, sorted(origins), services, anchor, gtfs_text(end))
-        # A destination call can come up to one more window later: the ride
-        # itself, plus a transfer, takes time after the last boarding.
-        destination_trips = _calls_at(
-            conn, sorted(destinations), services, anchor, gtfs_text(end + SEARCH_WINDOW_S)
+        if arrive_by:
+            # Anchor backward on the last service arrival, so a deadline after
+            # a service gap still finds the final useful journeys.
+            anchor = conn.execute(
+                sa.select(sa.func.max(schema.stop_times.c.arrival_time))
+                .select_from(schema.stop_times.join(schema.trips,
+                    schema.trips.c.trip_id == schema.stop_times.c.trip_id))
+                .where(schema.stop_times.c.stop_id.in_(sorted(destinations)),
+                       schema.stop_times.c.arrival_time <= after,
+                       schema.trips.c.service_id.in_(services))
+            ).scalar()
+            if anchor is None:
+                return []
+            end = gtfs_seconds(anchor)
+            start = max(0, end - 2 * SEARCH_WINDOW_S)
+        else:
+            anchor = _first_departure(conn, sorted(origins), services, after)
+            if anchor is None:
+                return []
+            start = gtfs_seconds(anchor)
+            end = start + SEARCH_WINDOW_S
+        candidates, calls, info = _search_paths(
+            conn, origins, destinations, services, start, end, margin,
+            max_walk_meters, walking_speed_mps, max_transfers, arrive_by,
         )
-        calls, info = _load_trips(conn, origin_trips | destination_trips)
 
-    candidates: list[list[_Ride]] = []
-
-    # Direct: a trip calling at an origin, then later at a destination.
-    for trip_id in origin_trips & destination_trips:
-        stops = calls.get(trip_id, [])
-        for i, board in enumerate(stops):
-            if board.stop_id not in origins or not start <= board.departure <= end:
-                continue
-            alight = next((c for c in stops[i + 1:] if c.stop_id in destinations), None)
-            if alight is not None:
-                candidates.append([_Ride(trip_id, board, alight)])
-
-    # Second legs, grouped by the station they are boarded at, earliest
-    # arrival first, so the matching below stops at the first usable one.
-    second_legs: dict[str, list[_Ride]] = {}
-    for trip_id in destination_trips:
-        stops = calls.get(trip_id, [])
-        for i, board in enumerate(stops):
-            if board.stop_id in origins or board.stop_id in destinations:
-                continue
-            if not start <= board.departure <= end:
-                continue
-            alight = next((c for c in stops[i + 1:] if c.stop_id in destinations), None)
-            if alight is not None:
-                second_legs.setdefault(board.station, []).append(_Ride(trip_id, board, alight))
-    for rides in second_legs.values():
-        rides.sort(key=lambda ride: (ride.alight.arrival, -ride.board.departure))
-
-    # One transfer: ride from the origin to any later stop X, then take the
-    # earliest-arriving second leg leaving X's station after the margin.
-    # A second leg on the same line is never offered: staying aboard, or
-    # the direct trip found above, is always at least as good.
-    for trip_id in origin_trips:
-        stops = calls.get(trip_id, [])
-        route = info.get(trip_id, {}).get("route_id")
-        for i, board in enumerate(stops):
-            if board.stop_id not in origins or not start <= board.departure <= end:
-                continue
-            for alight in stops[i + 1:]:
-                if alight.stop_id in destinations:
-                    break
-                ready = alight.arrival + MIN_TRANSFER_S
-                for ride in second_legs.get(alight.station, ()):
-                    if ride.board.departure < ready or ride.trip_id == trip_id:
-                        continue
-                    if info.get(ride.trip_id, {}).get("route_id") == route:
-                        continue
-                    candidates.append([_Ride(trip_id, board, alight), ride])
-                    break
-
-    # Earliest arrival first; on a tie, fewer changes, then the later
-    # departure (less waiting at the origin), then the earlier alighting of
-    # the first leg (a roomier transfer), so the order is deterministic.
-    candidates.sort(
-        key=lambda rides: (
-            rides[-1].alight.arrival,
-            len(rides),
-            -rides[0].board.departure,
-            rides[0].alight.arrival,
-            tuple(ride.trip_id for ride in rides),
-        )
-    )
+    candidates.sort(key=lambda rides: _path_key(rides, arrive_by))
     kept: list[list[_Ride]] = []
     for rides in candidates:
-        # Sorted by arrival, a later candidate can only be dominated, never
-        # dominate: drop it if a kept one leaves no earlier with no more changes.
         if any(
-            other[0].board.departure >= rides[0].board.departure and len(other) <= len(rides)
+            other[0].board.departure >= rides[0].board.departure
+            and other[-1].alight.arrival <= rides[-1].alight.arrival
+            and len(other) <= len(rides)
             for other in kept
         ):
             continue

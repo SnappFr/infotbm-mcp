@@ -65,6 +65,85 @@ class StopGroup:
         return self.stops[0]
 
 
+class AmbiguousStopError(ValueError):
+    """A partial name identifies several served stop groups.
+
+    Attributes
+    ----------
+    reference : str
+        The ambiguous user input.
+    candidates : list of StopGroup
+        Bounded alternatives, ordered deterministically.
+    """
+
+    def __init__(self, reference: str, candidates: list[StopGroup]) -> None:
+        """Store the original reference and its served alternatives."""
+        self.reference = reference
+        self.candidates = candidates
+        super().__init__(f"Ambiguous stop reference: {reference}")
+
+
+def stop_group_candidates(
+    engine: Engine,
+    reference: str,
+    limit: int = 5,
+    *,
+    platform_limit: int = DEFAULT_GROUP_SIZE,
+) -> list[StopGroup]:
+    """Return bounded alternatives for a name, keeping unrelated stops apart.
+
+    Parameters
+    ----------
+    engine : Engine
+        GTFS cache database.
+    reference : str
+        Identifier, code, exact name or partial name.
+    limit : int
+        Maximum alternatives, capped at ten.
+    platform_limit : int
+        Maximum served platforms per alternative.
+
+    Returns
+    -------
+    list of StopGroup
+        Exact references produce the compatible resolved group. Partial names
+        produce separate physical stations, shortest name first.
+    """
+    reference = reference.strip()
+    wanted = normalize_name(reference)
+    if not wanted or limit <= 0:
+        return []
+    limit = min(limit, 10)
+    with engine.connect() as conn:
+        exact = conn.execute(
+            select(schema.stops.c.stop_id).where(
+                (schema.stops.c.stop_id == reference)
+                | (func.lower(schema.stops.c.stop_code) == reference.lower())
+                | (schema.stops.c.name_normalized == wanted)
+            ).limit(1)
+        ).first()
+        if exact is not None:
+            group = stop_group(engine, reference, platform_limit)
+            return [group] if group else []
+        station = func.coalesce(schema.stops.c.parent_station, schema.stops.c.stop_id)
+        served = exists().where(schema.stop_times.c.stop_id == schema.stops.c.stop_id)
+        rows = list(conn.execute(
+            select(station.label("station"), func.min(schema.stops.c.stop_name).label("name"))
+            .where(schema.stops.c.name_normalized.contains(wanted, autoescape=True), served)
+            .group_by(station)
+            .order_by(
+                func.min(func.length(schema.stops.c.name_normalized)),
+                func.min(schema.stops.c.name_normalized), station,
+            ).limit(limit)
+        ))
+    candidates = []
+    for row in rows:
+        group = stop_group(engine, row.station, platform_limit)
+        if group is not None:
+            candidates.append(group)
+    return candidates
+
+
 def _row_to_stop(row) -> Stop:
     """Build a :class:`Stop` from a database row.
 
@@ -180,7 +259,7 @@ def stop_group(
 
     Resolution order, most specific first: an exact stop identifier, a parent
     station (expanded to its platforms), an exact stop code, an exact name,
-    then a partial name match. Names are compared through
+    then an unambiguous partial name match. Names are compared through
     :func:`~infotbm_mcp.db.search.normalize_name`, like ``find_stop``, so
     accents and case never decide whether a stop resolves.
 
@@ -197,6 +276,11 @@ def stop_group(
     -------
     StopGroup or None
         The resolved group, or None when nothing matches.
+
+    Raises
+    ------
+    AmbiguousStopError
+        A partial name identifies multiple served physical stop groups.
     """
     reference = reference.strip()
     if not reference:
@@ -237,24 +321,11 @@ def stop_group(
                 select(*columns).where(schema.stops.c.name_normalized == wanted).limit(1)
             ).first()
 
-        if hit is None and wanted:
-            # Shortest name containing the query, as db.search's LIKE fallback
-            # ranks it: a near-exact short name beats a long one that merely
-            # contains it. Only served stops qualify, otherwise the shortest
-            # hit could be a bare parent station and resolve to nothing.
-            served = exists().where(schema.stop_times.c.stop_id == schema.stops.c.stop_id)
-            hit = conn.execute(
-                select(*columns)
-                .where(schema.stops.c.name_normalized.like(f"%{wanted}%"), served)
-                .order_by(
-                    func.length(schema.stops.c.name_normalized),
-                    schema.stops.c.name_normalized,
-                )
-                .limit(1)
-            ).first()
-
     if hit is None:
-        return None
+        candidates = stop_group_candidates(engine, reference, platform_limit=limit)
+        if len(candidates) > 1:
+            raise AmbiguousStopError(reference, candidates)
+        return candidates[0] if candidates else None
 
     normalized = hit.name_normalized or normalize_name(hit.stop_name)
     platforms = _served_platforms(engine, normalized=normalized, limit=limit)

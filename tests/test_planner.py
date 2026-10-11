@@ -15,6 +15,7 @@ every other test's counts depend on the dataset:
 from __future__ import annotations
 
 from datetime import datetime
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -121,11 +122,11 @@ def engine(mini_gtfs_engine):
     yield mini_gtfs_engine
 
 
-def _plan(engine, origin, destination, after, day=WEEKDAY_DATE, limit=3):
+def _plan(engine, origin, destination, after, day=WEEKDAY_DATE, limit=3, **options):
     """Run the planner with one or several stop ids on each end."""
     origin = [origin] if isinstance(origin, str) else origin
     destination = [destination] if isinstance(destination, str) else destination
-    return planner.plan_trips(engine, origin, destination, day, after, limit)
+    return planner.plan_trips(engine, origin, destination, day, after, limit, **options)
 
 
 class TestDirect:
@@ -239,6 +240,197 @@ class TestNoRoute:
         assert "No direct trip or single-change trip found" in text
 
 
+class TestPlannerOptions:
+    """Configurable constraints retain service-day timing and old defaults."""
+
+    def test_explicit_transfer_margin_rejects_tight_connection(self, engine) -> None:
+        """A six-minute transfer margin rejects the five-minute connection."""
+        assert _plan(engine, PLAT_A_ID, MERIADECK_ID, "05:30:00",
+                     min_transfer_seconds=360) == []
+
+    def test_zero_transfers_requires_a_direct_vehicle(self, engine) -> None:
+        """A transfer budget of zero cannot return a two-leg journey."""
+        assert _plan(engine, PLAT_A_ID, MERIADECK_ID, "05:30:00", max_transfers=0) == []
+
+    def test_arrival_by_prefers_the_latest_feasible_departure(self, engine) -> None:
+        """An arrival deadline finds the last direct tram that still arrives."""
+        trips = _plan(engine, PLAT_A_ID, PESSAC_ID, "25:40:00", arrive_by=True)
+        assert trips[0].departure_time == "25:22:31"
+        assert all(t.arrival_time <= "25:40:00" for t in trips)
+
+    def test_arrival_by_supports_a_transfer(self, engine) -> None:
+        """Reverse search applies the same transfer margin as forward search."""
+        trips = _plan(engine, PLAT_A_ID, MERIADECK_ID, "06:30:00", arrive_by=True)
+        assert [leg.line_name for leg in trips[0].legs] == ["B", "12"]
+        assert _plan(engine, PLAT_A_ID, MERIADECK_ID, "06:30:00", arrive_by=True,
+                     min_transfer_seconds=360) == []
+
+    def test_nearby_stop_requires_a_walk_budget(self, engine) -> None:
+        """A nearby bus platform is reached only when its estimated walk fits."""
+        _add_service(engine, "NEAR", "WALK", [
+            ("NEAR", "06:12:00", 44.8408, -0.57),
+            ("WALK_END", "06:25:00", 44.84, -0.58),
+        ])
+        assert _plan(engine, PLAT_A_ID, "WALK_END", "05:30:00") == []
+        assert _plan(engine, PLAT_A_ID, "WALK_END", "05:30:00", max_walk_meters=100) == []
+        trips = _plan(engine, PLAT_A_ID, "WALK_END", "05:30:00", max_walk_meters=150)
+        assert trips[0].legs[0].alight_stop_id == GAMBETTA1_ID
+        assert trips[0].legs[1].board_stop_id == "NEAR"
+        backwards = _plan(engine, PLAT_A_ID, "WALK_END", "06:25:00",
+                          max_walk_meters=150, arrive_by=True)
+        assert backwards[0].legs == trips[0].legs
+
+    def test_sibling_platforms_do_not_bypass_the_walk_limit(self, engine) -> None:
+        """Sharing a parent station does not authorize an arbitrarily long walk."""
+        with engine.begin() as conn:
+            conn.execute(sa.update(schema.stops).where(
+                schema.stops.c.stop_id == PLAT_D_ID
+            ).values(stop_lat=45))
+        assert _plan(engine, PESSAC_ID, MERIADECK_ID, "06:30:00") == []
+
+    def test_arrival_by_ties_prefer_fewer_transfers(self, engine) -> None:
+        """The same departure and arrival prefer a direct bus to two vehicles."""
+        _add_service(engine, "EXPRESS", "EXPRESS_TRIP", [
+            (PLAT_A_ID, "06:00:00", 44.8413, -0.5731),
+            (MERIADECK_ID, "06:25:00", 44.838, -0.585),
+        ])
+        trips = _plan(engine, PLAT_A_ID, MERIADECK_ID, "06:30:00", arrive_by=True)
+        assert trips[0].transfers == 0
+        assert trips[0].legs[0].trip_id == "EXPRESS_TRIP"
+
+    def test_walking_time_is_added_to_transfer_margin(self, engine) -> None:
+        """Distance fits the walk cap, but a two-minute gap cannot include it."""
+        _add_service(engine, "NEAR", "WALK", [
+            ("NEAR", "06:09:00", 44.8408, -0.57),
+            ("WALK_END", "06:25:00", 44.84, -0.58),
+        ])
+        assert _plan(engine, PLAT_A_ID, "WALK_END", "05:30:00", max_walk_meters=150) == []
+        assert _plan(engine, PLAT_A_ID, "WALK_END", "05:30:00", max_walk_meters=150,
+                     min_transfer_seconds=0)
+
+    def test_slow_walking_can_make_a_connection_impossible(self, engine) -> None:
+        """Walking speed affects feasibility independently from the distance cap."""
+        _add_service(engine, "NEAR", "WALK", [
+            ("NEAR", "06:12:00", 44.8408, -0.57),
+            ("WALK_END", "06:25:00", 44.84, -0.58),
+        ])
+        assert _plan(engine, PLAT_A_ID, "WALK_END", "05:30:00", max_walk_meters=150,
+                     walking_speed_mps=0.3) == []
+
+    def test_two_transfers_are_opt_in(self, engine) -> None:
+        """Three vehicles are available only with a two-transfer budget."""
+        _add_service(engine, "13", "CHAIN13", [
+            (MERIADECK_ID, "06:28:00", 44.838, -0.585),
+            ("CHAIN_MID", "06:40:00", 44.83, -0.60),
+        ])
+        assert _plan(engine, PLAT_A_ID, "CHAIN_MID", "05:30:00") == []
+        trips = _plan(engine, PLAT_A_ID, "CHAIN_MID", "05:30:00", max_transfers=2)
+        assert [leg.line_name for leg in trips[0].legs] == ["B", "12", "13"]
+        backward = _plan(engine, PLAT_A_ID, "CHAIN_MID", "06:45:00",
+                         max_transfers=2, arrive_by=True)
+        assert backward[0].legs == trips[0].legs
+
+    def test_three_transfers_are_bounded_and_supported(self, engine) -> None:
+        """The largest supported budget finds four vehicles, in both directions."""
+        _add_service(engine, "13", "CHAIN13", [
+            (MERIADECK_ID, "06:28:00", 44.838, -0.585),
+            ("CHAIN_MID", "06:40:00", 44.83, -0.60),
+        ])
+        _add_service(engine, "14", "CHAIN14", [
+            ("CHAIN_MID", "06:43:00", 44.83, -0.60),
+            ("CHAIN_END", "07:00:00", 44.82, -0.61),
+        ])
+        assert _plan(engine, PLAT_A_ID, "CHAIN_END", "05:30:00", max_transfers=2) == []
+        for after, backwards in [("05:30:00", False), ("07:00:00", True)]:
+            trips = _plan(engine, PLAT_A_ID, "CHAIN_END", after,
+                          max_transfers=3, arrive_by=backwards)
+            assert trips[0].transfers == 3
+            assert trips[0].arrival_time == "07:00:00"
+
+    def test_transfer_after_midnight_uses_service_day_seconds(self, engine) -> None:
+        """A change from 24:22 to 24:25 stays on the original service date."""
+        _add_service(engine, "NIGHT", "NIGHT_BUS", [
+            (PESSAC_ID, "24:25:00", 44.80, -0.63),
+            ("NIGHT_END", "24:40:00", 44.79, -0.64),
+        ])
+        trips = _plan(engine, PLAT_A_ID, "NIGHT_END", "24:00:00")
+        assert trips[0].arrival_time == "24:40:00"
+        assert trips[0].service_date == WEEKDAY_DATE.isoformat()
+        assert _plan(engine, PLAT_A_ID, "NIGHT_END", "24:40:00", arrive_by=True)
+
+    def test_search_does_not_follow_a_transfer_outside_the_window(self, engine) -> None:
+        """A next-day bus cannot extend a morning frontier indefinitely."""
+        _add_service(engine, "LATE", "LATE_BUS", [
+            (MERIADECK_ID, "30:00:00", 44.838, -0.585),
+            ("LATE_END", "30:30:00", 44.83, -0.60),
+        ])
+        assert _plan(engine, PLAT_A_ID, "LATE_END", "05:30:00", max_transfers=3) == []
+
+    def test_trip_query_budget_is_enforced(self, engine, monkeypatch) -> None:
+        """Dense calling patterns return at most the configured trip budget."""
+        monkeypatch.setattr(planner, "MAX_TRIPS_PER_ROUND", 2)
+        with engine.connect() as conn:
+            trips = planner._calls_at(conn, [PLAT_A_ID], {WEEKDAY_SERVICE},
+                                      "00:00:00", "26:00:00")
+        assert len(trips) == 2
+
+    def test_row_budget_discards_a_truncated_trip(self, engine, monkeypatch) -> None:
+        """A truncated trip must not invent an early terminus or partial path."""
+        monkeypatch.setattr(planner, "MAX_CALL_ROWS", 2)
+        with engine.connect() as conn:
+            calls, _ = planner._load_trips(conn, {"B_WD_D0_1"})
+        assert calls == {}
+
+    def test_expansion_budget_stops_search_even_when_no_path_completes(
+        self, engine, monkeypatch,
+    ) -> None:
+        """A hard operation budget prevents unconstrained intermediate expansion."""
+        monkeypatch.setattr(planner, "MAX_EXPANSIONS_PER_ROUND", 1)
+        assert _plan(engine, PLAT_A_ID, MERIADECK_ID, "05:30:00", max_transfers=3) == []
+
+    @pytest.mark.parametrize("options", [
+        {"min_transfer_seconds": -1}, {"walking_speed_mps": 0},
+        {"max_walk_meters": -1}, {"max_transfers": 4},
+    ])
+    def test_invalid_options_are_rejected(self, engine, options) -> None:
+        """Impossible or unbounded routing options fail before searching."""
+        with pytest.raises(ValueError):
+            _plan(engine, PLAT_A_ID, PESSAC_ID, "06:00:00", **options)
+
+
+def _add_service(engine, route: str, trip: str, calls: list[tuple]) -> None:
+    """Add one synthetic route and any missing stops to an offline fixture.
+
+    Parameters
+    ----------
+    engine : sqlalchemy.engine.Engine
+        Fixture database.
+    route, trip : str
+        New identifiers.
+    calls : list of tuple
+        Stop identifier, GTFS time, latitude and longitude for every call.
+    """
+    with engine.begin() as conn:
+        conn.execute(sa.insert(schema.routes).values(
+            route_id=route, route_short_name=route, route_type=3,
+        ))
+        conn.execute(sa.insert(schema.trips).values(
+            trip_id=trip, route_id=route, service_id=WEEKDAY_SERVICE,
+        ))
+        for seq, (stop, time, lat, lon) in enumerate(calls, 1):
+            if conn.execute(sa.select(schema.stops.c.stop_id).where(
+                schema.stops.c.stop_id == stop
+            )).first() is None:
+                conn.execute(sa.insert(schema.stops).values(
+                    stop_id=stop, stop_name=stop, name_normalized=normalize_name(stop),
+                    stop_lat=lat, stop_lon=lon, location_type=0,
+                ))
+            conn.execute(sa.insert(schema.stop_times).values(
+                trip_id=trip, stop_id=stop, stop_sequence=seq,
+                arrival_time=time, departure_time=time,
+            ))
+
+
 class TestPlanTripTool:
     """The MCP tool wires resolution, the service day and rendering together."""
 
@@ -259,6 +451,8 @@ class TestPlanTripTool:
         monkeypatch.setattr(server, "_mode_cache", None)
         monkeypatch.setattr(server, "_next_check_at", None)
         monkeypatch.setattr(server, "_last_imported_at", None)
+        monkeypatch.setattr(server, "_runtime", None, raising=False)
+        monkeypatch.setattr(server.gtfs_rt, "service_alerts", AsyncMock(return_value=[]))
         monkeypatch.setattr(server.loader, "freshness_verified", True)
         monkeypatch.setattr(
             server.loader, "ensure_ready", lambda engine, settings, force=False: None
