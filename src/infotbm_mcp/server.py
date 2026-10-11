@@ -1,9 +1,9 @@
 """FastMCP server exposing the TBM network of Bordeaux Métropole.
 
 Tools are deliberately thin: they resolve what the caller meant, delegate to a
-source module, and hand the result to :mod:`infotbm_mcp.formatting`. Every tool
-returns text rather than JSON, which costs roughly a third of the tokens and
-reads back verbatim.
+source module, and hand the result to :mod:`infotbm_mcp.formatting`. Tools
+return readable text together with structured data and source quality metadata
+for callers that need to inspect freshness and degraded operation.
 
 Two design choices are worth knowing before reading further:
 
@@ -19,20 +19,16 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import hmac
-import re
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from time import monotonic
 from typing import Annotated
 
 from fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import Field
-from sqlalchemy import Engine, create_engine, select
-from starlette.middleware import Middleware
-from starlette.middleware.base import BaseHTTPMiddleware
+from sqlalchemy import Engine, create_engine, inspect, select
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
@@ -55,6 +51,7 @@ from .formatting import (
     format_timetable,
     format_vehicles,
 )
+from .http import http_middleware as _http_middleware
 from .models import (
     Departure,
     FeedHealth,
@@ -64,8 +61,18 @@ from .models import (
     VehiclePosition,
     gtfs_text,
 )
+from .observability import measured, tool_metrics
 from .prompts import register_prompts
 from .resolve import StopGroup, mode_lookup, stop_group
+from .responses import result as _result
+from .runtime import FeedRuntime
+from .service_time import (
+    _current_service_day,
+    _gtfs_instant,
+    _parse_clock,
+    _seconds_into_service_day,
+)
+from .source_quality import QualityList
 from .sources import bm_opendata, gtfs_rt, gtfs_static, planner, saeiv, siri
 
 logger = setup_logging()
@@ -88,6 +95,8 @@ async def _lifespan(server: FastMCP) -> AsyncIterator[dict]:
     try:
         yield {}
     finally:
+        if _runtime is not None:
+            await _runtime.wait()
         # The client's pooled connections belong to the server's loop, so
         # they are closed on it rather than left to the garbage collector.
         await aclose_shared_client()
@@ -96,6 +105,7 @@ async def _lifespan(server: FastMCP) -> AsyncIterator[dict]:
 mcp = FastMCP(
     name="infotbm",
     lifespan=_lifespan,
+    mask_error_details=True,
     instructions=(
         "Public transport for Bordeaux Métropole (TBM network: tram, bus and "
         "BatCub boats). Use find_stop first when the user names a place, then "
@@ -135,71 +145,76 @@ async def _health(_request: Request) -> Response:
     return JSONResponse({"status": "ok", "version": __version__})
 
 
-class _BearerAuthMiddleware(BaseHTTPMiddleware):
-    """Require ``Authorization: Bearer <token>`` on every request but health.
-
-    A small ASGI middleware rather than a :class:`fastmcp.server.auth.TokenVerifier`:
-    the latter wires up OAuth-style protected-resource metadata this server has
-    no use for (there is one static token, not a token issuer), so it would add
-    machinery without adding safety. Comparison uses :func:`hmac.compare_digest`
-    so a timing attack cannot narrow the token down a character at a time.
-    """
-
-    def __init__(self, app, token: str) -> None:
-        """Store the expected token.
-
-        Parameters
-        ----------
-        app : ASGIApp
-            The application this middleware wraps.
-        token : str
-            The bearer token every request but ``/health`` must present.
-        """
-        super().__init__(app)
-        self._token = token
-
-    async def dispatch(self, request: Request, call_next):
-        """Reject a request lacking a matching bearer token.
-
-        Parameters
-        ----------
-        request : Request
-            The incoming request.
-        call_next : Callable
-            Starlette's continuation to the next handler.
-
-        Returns
-        -------
-        Response
-            ``401`` on a missing or wrong token, otherwise the wrapped app's
-            own response.
-        """
-        if request.url.path == _HEALTH_PATH:
-            return await call_next(request)
-        scheme, _, credential = request.headers.get("authorization", "").partition(" ")
-        if scheme.lower() != "bearer" or not hmac.compare_digest(credential, self._token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
-        return await call_next(request)
-
-
-def _http_middleware(settings: Settings) -> list[Middleware] | None:
-    """Build the HTTP transport's middleware stack from settings.
+@mcp.custom_route("/ready", methods=["GET"], include_in_schema=False)
+async def _ready(_request: Request) -> Response:
+    """Inspect local data readiness without initiating an import or upstream call.
 
     Parameters
     ----------
-    settings : Settings
-        Runtime configuration; only ``http_token`` matters here.
+    _request : Request
+        Incoming probe; no credential or request fields are needed.
 
     Returns
     -------
-    list of Middleware or None
-        A single bearer-auth middleware when ``http_token`` is set, otherwise
-        ``None`` so ``mcp.run``/``mcp.http_app`` keep their own default (no
-        middleware at all).
+    Response
+        HTTP 200 for usable data or 503 during cold start or expired coverage.
     """
-    if not settings.http_token:
-        return None
-    return [Middleware(_BearerAuthMiddleware, token=settings.http_token)]
+    if _engine is None:
+        return JSONResponse({"status": "initializing"}, status_code=503)
+    try:
+        info = await asyncio.to_thread(gtfs_static.feed_info, _engine)
+        valid_until = info.get("feed_end_date")
+        expired = bool(
+            valid_until
+            and str(valid_until).replace("-", "") < datetime.now(PARIS).strftime("%Y%m%d")
+        )
+        ready = bool(
+            info.get("imported_at")
+            and info.get("stop_count")
+            and info.get("route_count")
+            and not expired
+        )
+        degraded = _runtime is not None and _runtime.last_error is not None
+        return JSONResponse(
+            {"status": "degraded" if ready and degraded else "ready" if ready else "unavailable"},
+            status_code=200 if ready else 503,
+        )
+    except Exception:
+        return JSONResponse({"status": "unavailable"}, status_code=503)
+
+
+@mcp.custom_route("/metrics", methods=["GET"], include_in_schema=False)
+async def _metrics(_request: Request) -> Response:
+    """Expose aggregate operational counters without user data or upstream probes.
+
+    Parameters
+    ----------
+    _request : Request
+        HTTP request, protected by the configured bearer middleware.
+
+    Returns
+    -------
+    Response
+        JSON counters and sanitized refresh state.
+    """
+    from .cache import cache_metrics
+
+    runtime = (
+        {}
+        if _runtime is None
+        else {
+            "ready": _runtime.ready,
+            "refreshing": _runtime.task is not None and not _runtime.task.done(),
+            "consecutive_failures": _runtime.failures,
+            "refresh_attempts": _runtime.refresh_attempts,
+            "refresh_seconds": _runtime.refresh_seconds,
+            "last_import_seconds": _runtime.last_import_seconds,
+            "last_error": _runtime.last_error,
+            "generation": _runtime.generation,
+            "imported_at": _runtime.imported_at.isoformat() if _runtime.imported_at else None,
+        }
+    )
+    return JSONResponse({"tools": tool_metrics(), "cache": cache_metrics(), "runtime": runtime})
 
 
 def _is_loopback(host: str) -> bool:
@@ -252,8 +267,10 @@ def _annotations(title: str) -> ToolAnnotations:
         openWorldHint=True,
     )
 
+
 _settings: Settings | None = None
 _engine: Engine | None = None
+_runtime: FeedRuntime | None = None
 _engine_lock = asyncio.Lock()
 # Monotonic deadline before which get_engine() skips the GTFS freshness check.
 # None means "never checked in this process", so the first call always checks.
@@ -262,20 +279,15 @@ _next_check_at: float | None = None
 # because such a check proved nothing, but not zero, so an outage does not add
 # a full http_timeout to every tool call either.
 _UNVERIFIED_RETRY_S = 60.0
-# GTFS service days run past midnight (this feed writes night runs as 24:xx
-# up to 30:09:00), so at 00:30 the trams still running belong to yesterday's
-# timetable. 04:00 is the usual transit-day boundary: the network is quietest
-# then, and a caller wanting a later night run can still pass the date.
-_SERVICE_DAY_ROLLOVER_HOUR = 4
 # A departure scheduled a moment ago may well still be at the platform, and
 # the board would rather show it as "now" than hide a tram the rider can see.
 _FALLBACK_GRACE = timedelta(minutes=1)
 _name_cache: tuple[dict[str, str], dict[str, str]] | None = None
 _mode_cache: tuple[dict[str, TransportMode], dict[str, TransportMode]] | None = None
-# feed_meta.imported_at as seen at the last freshness check. With several
-# instances sharing one database, only the one that rebuilt gets ImportStats
-# back; the others notice the rebuild through this timestamp moving.
+# Generation and timestamp seen at the last freshness check. Other instances
+# invalidate their memos when the shared dataset generation changes.
 _last_imported_at: datetime | None = None
+_last_generation: str | None = None
 
 
 def _unknown_line(line: str) -> str:
@@ -306,6 +318,9 @@ def get_settings() -> Settings:
     global _settings
     if _settings is None:
         _settings = load_settings()
+    from .cache import configure_upstream
+
+    configure_upstream(_settings.upstream_concurrency)
     return _settings
 
 
@@ -361,41 +376,92 @@ async def get_engine() -> Engine:
     ``Settings.gtfs_check_interval``: the feed changes about once a day, and
     paying a round trip on every tool call bought nothing. A check that could
     not reach Mecatran, or that lost the build lock to another instance,
-    counts for one minute only, and one that raised (a failed import) does
-    not count at all, so both are retried on a later call. The route and mode
-    memos are dropped whenever ``feed_meta.imported_at`` moved, whichever
-    instance performed the rebuild.
+    counts for one minute only. Failed refreshes use a separate exponential
+    retry deadline capped at fifteen minutes. Warm readers continue using the
+    last complete dataset. Route and mode memos are invalidated when the
+    shared dataset generation changes, whichever instance rebuilt it.
 
     Returns
     -------
     Engine
         A ready SQLAlchemy engine whose GTFS tables are populated.
     """
-    global _engine, _next_check_at, _last_imported_at, _name_cache, _mode_cache
+    global _engine, _runtime
     settings = get_settings()
     async with _engine_lock:
         if _engine is None:
             _engine = create_engine(settings.database_url, future=True)
-        started = monotonic()
-        if _next_check_at is not None and started < _next_check_at:
-            return _engine
-        # ensure_ready is synchronous and occasionally slow (download plus
-        # import), so it runs in a worker thread to keep the event loop free.
-        stats, imported_at = await asyncio.to_thread(_check_feed, _engine, settings)
-        if stats is not None:
-            logger.info("GTFS cache rebuilt: %s", stats)
-        # Keyed on the shared timestamp, not on stats: another instance may
-        # have rebuilt the tables under us, and our memos would otherwise
-        # serve its predecessor's route names until this process restarts.
-        if stats is not None or imported_at != _last_imported_at:
+        if _runtime is None or _runtime.engine is not _engine:
+            ready = await asyncio.to_thread(_has_dataset, _engine)
+            _runtime = FeedRuntime(_engine, clock=lambda: monotonic(), ready=ready)
+    state = _runtime
+
+    def check():
+        """Refresh and validate the cache in the same worker thread."""
+        stats, imported_at = _check_feed(state.engine, settings)
+        with state.engine.connect() as conn:
+            state.generation = conn.execute(
+                select(schema.feed_meta.c.generation).where(schema.feed_meta.c.id == 1)
+            ).scalar()
+        return stats, imported_at, _has_dataset(state.engine)
+
+    return await state.get(
+        check,
+        interval=settings.gtfs_check_interval,
+        retry_seconds=settings.gtfs_retry_seconds,
+        on_complete=_refresh_complete,
+    )
+
+
+def _has_dataset(engine: Engine) -> bool:
+    """Check local dataset availability without creating tables or fetching feeds.
+
+    Parameters
+    ----------
+    engine : Engine
+        Existing cache engine.
+
+    Returns
+    -------
+    bool
+        Whether core stop and trip tables contain usable data.
+    """
+    try:
+        if not inspect(engine).has_table("stop_times"):
+            return False
+        with engine.connect() as conn:
+            return conn.execute(select(schema.stop_times.c.id).limit(1)).first() is not None
+    except Exception:
+        return False
+
+
+def _refresh_complete(state: FeedRuntime, stats: loader.ImportStats | None) -> None:
+    """Invalidate generation memos and publish retry state after a refresh.
+
+    Parameters
+    ----------
+    state : FeedRuntime
+        Cache runtime whose refresh completed.
+    stats : ImportStats or None
+        Statistics from an import performed by this process.
+    """
+    global _next_check_at, _last_imported_at, _last_generation, _name_cache, _mode_cache
+    if state.last_error is None:
+        generation = getattr(state, "generation", None)
+        if (
+            stats is not None
+            or state.imported_at != _last_imported_at
+            or generation != _last_generation
+        ):
             _name_cache = None
             _mode_cache = None
-            _last_imported_at = imported_at
-        interval = settings.gtfs_check_interval
+            _last_imported_at = state.imported_at
+            _last_generation = generation
         if not loader.freshness_verified:
-            interval = min(interval, _UNVERIFIED_RETRY_S)
-        _next_check_at = started + interval
-    return _engine
+            state.next_check_at = min(state.next_check_at, monotonic() + _UNVERIFIED_RETRY_S)
+    else:
+        logger.warning("GTFS refresh failed (%s); retaining any valid cache", state.last_error)
+    _next_check_at = state.next_check_at
 
 
 async def _name_maps() -> tuple[dict[str, str], dict[str, str]]:
@@ -410,9 +476,10 @@ async def _name_maps() -> tuple[dict[str, str], dict[str, str]]:
         ``(route_id -> short name, stop_id -> stop name)``.
     """
     global _name_cache
+    engine = await get_engine()
     if _name_cache is not None:
         return _name_cache
-    engine = await get_engine()
+    generation = _runtime.generation if _runtime else None
 
     def _load() -> tuple[dict[str, str], dict[str, str]]:
         with engine.connect() as conn:
@@ -428,8 +495,10 @@ async def _name_maps() -> tuple[dict[str, str], dict[str, str]]:
             }
         return routes, stops
 
-    _name_cache = await asyncio.to_thread(_load)
-    return _name_cache
+    loaded = await asyncio.to_thread(_load)
+    if _runtime is None or _runtime.generation == generation:
+        _name_cache = loaded
+    return loaded
 
 
 async def _resolve_group(reference: str) -> StopGroup | None:
@@ -458,9 +527,13 @@ async def _modes() -> tuple[dict[str, TransportMode], dict[str, TransportMode]]:
         ``(route_id -> mode, line name -> mode)``.
     """
     global _mode_cache
+    engine = await get_engine()
     if _mode_cache is None:
-        engine = await get_engine()
-        _mode_cache = await asyncio.to_thread(mode_lookup, engine)
+        generation = _runtime.generation if _runtime else None
+        loaded = await asyncio.to_thread(mode_lookup, engine)
+        if _runtime is None or _runtime.generation == generation:
+            _mode_cache = loaded
+        return loaded
     return _mode_cache
 
 
@@ -601,14 +674,19 @@ async def _stop_alerts(
         alerts = await gtfs_rt.service_alerts(settings, line=line, route_names=route_names)
     except gtfs_rt.GtfsRtError as exc:
         logger.warning("Alert feed unavailable for stop %s: %s", group.name, exc)
-        return []
+        return QualityList([], quality=exc.quality)
     try:
         engine = await get_engine()
         route_ids = await asyncio.to_thread(gtfs_static.routes_serving_stops, engine, group.ids)
     except Exception as exc:  # noqa: BLE001 - alerts must never break the caller
         logger.warning("Could not resolve routes for stop %s: %s", group.name, exc)
         route_ids = set()
-    return _filter_alerts_by_stop(alerts, group, route_ids)
+    filtered = _filter_alerts_by_stop(alerts, group, route_ids)
+    return (
+        QualityList(filtered, quality=alerts.quality)
+        if isinstance(alerts, QualityList)
+        else filtered
+    )
 
 
 def _timetable_for_group(engine, group: StopGroup, day, line, direction=None):
@@ -649,113 +727,13 @@ def _timetable_for_group(engine, group: StopGroup, day, line, direction=None):
     return merged
 
 
-def _current_service_day(now: datetime) -> date:
-    """Return the GTFS service date a passenger means by "today".
-
-    Parameters
-    ----------
-    now : datetime
-        Current Europe/Paris time.
-
-    Returns
-    -------
-    datetime.date
-        The calendar date, or the previous one before
-        ``_SERVICE_DAY_ROLLOVER_HOUR``, when the night service still running
-        is listed under yesterday's service date.
-    """
-    if now.hour < _SERVICE_DAY_ROLLOVER_HOUR:
-        return now.date() - timedelta(days=1)
-    return now.date()
-
-
-def _gtfs_instant(service_day: date, gtfs_time: str) -> datetime:
-    """Turn a GTFS time on a service date into an aware UTC instant.
-
-    GTFS measures stop times from "noon minus 12 h" of the service date, not
-    from midnight: the two only differ on the two DST days, where counting
-    from midnight would land an hour off (or on a wall-clock time that does
-    not exist). Going through UTC keeps the arithmetic in elapsed time, and
-    handles hours beyond 24 (night runs, up to 30:09:00 here) for free.
-
-    Parameters
-    ----------
-    service_day : datetime.date
-        Service date the time belongs to.
-    gtfs_time : str
-        ``HH:MM:SS`` as written in the feed, hours possibly 24 or more.
-
-    Returns
-    -------
-    datetime
-        The departure instant, expressed in UTC. Two Europe/Paris datetimes
-        share one tzinfo, so Python compares and adds them by wall clock and
-        ignores ``fold``: around the autumn change 02:50 CEST would sort
-        after 02:30 CET. Callers compare and add in UTC, and formatting
-        converts to local time only for display.
-    """
-    hours, minutes, seconds = (int(part) for part in gtfs_time.split(":"))
-    noon = datetime.combine(service_day, time(12), tzinfo=PARIS)
-    origin = noon.astimezone(UTC) - timedelta(hours=12)
-    elapsed = timedelta(hours=hours, minutes=minutes, seconds=seconds)
-    return origin + elapsed
-
-
-# "8:30", "08:30", "08:30:00", or the French "8h30". Hours up to 47 so that a
-# caller already speaking GTFS ("24:30" for half past midnight) is understood.
-_CLOCK_RE = re.compile(r"^\s*(\d{1,2})\s*[:hH]\s*(\d{2})(?::(\d{2}))?\s*$")
-
-
-def _parse_clock(text: str) -> int | None:
-    """Read a requested departure time as seconds into the service day.
-
-    Parameters
-    ----------
-    text : str
-        A clock time such as ``"08:30"``, ``"8h30"`` or ``"24:30:00"``.
-
-    Returns
-    -------
-    int or None
-        Seconds since the service day's origin, or None when unreadable. A
-        time before ``_SERVICE_DAY_ROLLOVER_HOUR`` is moved past 24:00:
-        "01:00" on a service day is the night after it, since the service
-        day itself only starts at the rollover.
-    """
-    match = _CLOCK_RE.match(text)
-    if match is None:
-        return None
-    hours, minutes, seconds = int(match[1]), int(match[2]), int(match[3] or 0)
-    if hours > 47 or minutes > 59 or seconds > 59:
-        return None
-    if hours < _SERVICE_DAY_ROLLOVER_HOUR:
-        hours += 24
-    return hours * 3600 + minutes * 60 + seconds
-
-
-def _seconds_into_service_day(service_day: date, now: datetime) -> int:
-    """Measure how far into a service day an instant lies, as GTFS counts it.
-
-    Parameters
-    ----------
-    service_day : datetime.date
-        The service date.
-    now : datetime
-        Aware instant, any timezone.
-
-    Returns
-    -------
-    int
-        Seconds since the service day's origin (see :func:`_gtfs_instant`),
-        so 00:30 the next morning comes out as 24:30, the way the feed writes
-        night runs. Negative when `now` precedes the service day.
-    """
-    origin = _gtfs_instant(service_day, "00:00:00")
-    return int((now.astimezone(UTC) - origin).total_seconds())
-
-
 def _upcoming_from_schedule(
-    engine, group: StopGroup, now: datetime, line, direction, limit: int,
+    engine,
+    group: StopGroup,
+    now: datetime,
+    line,
+    direction,
+    limit: int,
     delays: dict[str, int],
 ) -> list[Departure]:
     """Build a departure board from the timetable when real time is silent.
@@ -809,7 +787,18 @@ def _upcoming_from_schedule(
         # earliest run of that trip, never to tomorrow's. It is claimed even
         # when that run falls below the cutoff (an early-running trip, a run
         # that already left): otherwise the next day's run would inherit it.
-        delay = delays.get(entry.trip_id) if entry.trip_id not in claimed else None
+        prediction = (
+            delays.for_stop(entry.trip_id, entry.stop_id, entry.stop_sequence)
+            if hasattr(delays, "for_stop") and entry.trip_id not in claimed
+            else None
+        )
+        delay = (
+            prediction.delay_seconds
+            if prediction
+            else delays.get(entry.trip_id)
+            if isinstance(delays, dict) and entry.trip_id not in claimed
+            else None
+        )
         if delay is not None:
             claimed.add(entry.trip_id)
         expected = scheduled + timedelta(seconds=delay) if delay is not None else None
@@ -824,6 +813,7 @@ def _upcoming_from_schedule(
                 scheduled=scheduled,
                 expected=expected,
                 delay_seconds=delay,
+                delay_is_estimate=bool(prediction and prediction.is_estimate),
                 realtime=delay is not None,
             )
         )
@@ -831,13 +821,19 @@ def _upcoming_from_schedule(
     return board[:limit]
 
 
-@mcp.tool(annotations=_annotations("Find stop"))
+@mcp.tool(output_schema=None, annotations=_annotations("Find stop"))
+@measured
 async def find_stop(
     query: Annotated[
-        str | None, Field(description="Stop name or code to search for, e.g. 'Quinconces'")
+        str | None,
+        Field(max_length=256, description="Stop name or code to search for, e.g. 'Quinconces'"),
     ] = None,
-    latitude: Annotated[float | None, Field(description="Latitude to search around")] = None,
-    longitude: Annotated[float | None, Field(description="Longitude to search around")] = None,
+    latitude: Annotated[
+        float | None, Field(ge=-90, le=90, description="Latitude to search around")
+    ] = None,
+    longitude: Annotated[
+        float | None, Field(ge=-180, le=180, description="Longitude to search around")
+    ] = None,
     radius_m: Annotated[int, Field(description="Search radius in metres", ge=50, le=5000)] = 1000,
     limit: Annotated[int, Field(description="Maximum results", ge=1, le=50)] = 10,
 ) -> str:
@@ -852,18 +848,21 @@ async def find_stop(
     stops = await asyncio.to_thread(
         gtfs_static.find_stops, engine, query, latitude, longitude, radius_m, limit
     )
-    return format_stops(stops, query=query)
+    return _result(format_stops(stops, query=query), stops)
 
 
-@mcp.tool(annotations=_annotations("Next departures"))
+@mcp.tool(output_schema=None, annotations=_annotations("Next departures"))
+@measured
 async def next_departures(
-    stop: Annotated[str, Field(description="Stop name or GTFS stop id, e.g. 'Quinconces'")],
+    stop: Annotated[
+        str, Field(max_length=256, description="Stop name or GTFS stop id, e.g. 'Quinconces'")
+    ],
     line: Annotated[
-        str | None, Field(description="Restrict to one line, e.g. 'B' or '11'")
+        str | None, Field(max_length=256, description="Restrict to one line, e.g. 'B' or '11'")
     ] = None,
     direction: Annotated[
         str | None,
-        Field(description="Restrict to one direction by terminus, e.g. 'Pessac'"),
+        Field(max_length=256, description="Restrict to one direction by terminus, e.g. 'Pessac'"),
     ] = None,
     limit: Annotated[int, Field(description="Maximum departures", ge=1, le=30)] = 10,
 ) -> str:
@@ -890,7 +889,7 @@ async def next_departures(
             return await siri.next_departures(settings, stop_id, line=line, limit=limit)
         except siri.SiriError as exc:
             logger.warning("SIRI unavailable for stop %s: %s", stop_id, exc)
-            return []
+            return QualityList([], quality=exc.quality)
 
     # Alerts are fetched alongside the SIRI calls, not after them: neither
     # depends on the other, and the alerts feed swallows its own failures
@@ -918,9 +917,17 @@ async def next_departures(
             break
 
     if merged:
-        return (
+        return _result(
             format_departures(merged, group.name, group.primary.id, platforms=len(group.stops))
-            + alert_summary
+            + alert_summary,
+            merged,
+            sources=[
+                *(
+                    getattr(batch, "quality", None)
+                    for sid, batch in zip(group.ids, batches, strict=True)
+                ),
+                getattr(alerts, "quality", None),
+            ],
         )
 
     # Nothing from SIRI: show what the timetable says is still to come rather
@@ -929,28 +936,63 @@ async def next_departures(
     engine = await get_engine()
     now = datetime.now(PARIS)
     try:
-        delays = await gtfs_rt.trip_updates(settings)
+        delays = await gtfs_rt.stop_trip_updates(settings)
+        delay_quality = getattr(delays, "quality", None)
     except gtfs_rt.GtfsRtError as exc:
         logger.warning("GTFS-RT trip updates unavailable: %s", exc)
         delays = {}
+        delay_quality = exc.quality
     try:
         upcoming = await asyncio.to_thread(
             _upcoming_from_schedule, engine, group, now, line, direction, limit, delays
         )
     except gtfs_static.UnknownLineError:
         return _unknown_line(line)
-    return (
+    return _result(
         format_departures(
             upcoming, group.name, group.primary.id, now=now, platforms=len(group.stops)
         )
-        + alert_summary
+        + alert_summary,
+        upcoming,
+        sources=[
+            *(
+                getattr(batch, "quality", None)
+                for sid, batch in zip(group.ids, batches, strict=True)
+            ),
+            delay_quality,
+            getattr(alerts, "quality", None),
+        ],
+        fallback_reason=_departure_fallback_reason(group, batches),
     )
 
 
-@mcp.tool(annotations=_annotations("List lines"))
+def _departure_fallback_reason(group: StopGroup, batches: Sequence = ()) -> str:
+    """Distinguish a source outage from a valid empty departure board.
+
+    Parameters
+    ----------
+    group : StopGroup
+        Platforms whose realtime source was consulted.
+
+    Returns
+    -------
+    str
+        Honest reason for replacing realtime departures with the timetable.
+    """
+    observations = [getattr(batch, "quality", None) for batch in batches]
+    failed = any(quality and quality.status == "unavailable" for quality in observations)
+    return (
+        "SIRI is unavailable for one or more platforms; using the static timetable"
+        if failed
+        else "SIRI returned no matching departures; using the static timetable"
+    )
+
+
+@mcp.tool(output_schema=None, annotations=_annotations("List lines"))
+@measured
 async def list_lines(
     mode: Annotated[
-        str | None, Field(description="Filter by mode: 'tram', 'bus' or 'boat'")
+        str | None, Field(max_length=256, description="Filter by mode: 'tram', 'bus' or 'boat'")
     ] = None,
 ) -> str:
     """List the lines of the network, grouped by mode of transport."""
@@ -962,12 +1004,15 @@ async def list_lines(
         except ValueError:
             return f"Unknown mode {mode!r}. Use 'tram', 'bus' or 'boat'."
     lines = await asyncio.to_thread(gtfs_static.list_lines, engine, parsed)
-    return format_lines(lines)
+    return _result(format_lines(lines), lines)
 
 
-@mcp.tool(annotations=_annotations("Line stops"))
+@mcp.tool(output_schema=None, annotations=_annotations("Line stops"))
+@measured
 async def line_stops(
-    line: Annotated[str, Field(description="Line short name or id, e.g. 'B' or '11'")],
+    line: Annotated[
+        str, Field(max_length=256, description="Line short name or id, e.g. 'B' or '11'")
+    ],
     direction: Annotated[
         int | None, Field(description="GTFS direction_id, 0 or 1; omit for both", ge=0, le=1)
     ] = None,
@@ -996,25 +1041,29 @@ async def line_stops(
         (stops[-1].name if stops else f"direction {direction_id}"): stops
         for direction_id, stops in sorted(by_direction.items())
     }
-    return format_line_stops(described, labelled)
+    return _result(format_line_stops(described, labelled), described)
 
 
-@mcp.tool(annotations=_annotations("Timetable"))
+@mcp.tool(output_schema=None, annotations=_annotations("Timetable"))
+@measured
 async def timetable(
-    stop: Annotated[str, Field(description="Stop name or GTFS stop id")],
+    stop: Annotated[str, Field(max_length=256, description="Stop name or GTFS stop id")],
     service_date: Annotated[
         str | None,
         Field(
+            max_length=256,
             description=(
                 "Date as YYYY-MM-DD; defaults to the current service day: "
                 "before 04:00 that is yesterday's date"
-            )
+            ),
         ),
     ] = None,
-    line: Annotated[str | None, Field(description="Restrict to one line, e.g. 'B'")] = None,
+    line: Annotated[
+        str | None, Field(max_length=256, description="Restrict to one line, e.g. 'B'")
+    ] = None,
     direction: Annotated[
         str | None,
-        Field(description="Restrict to one direction by terminus, e.g. 'Pessac'"),
+        Field(max_length=256, description="Restrict to one direction by terminus, e.g. 'Pessac'"),
     ] = None,
     limit: Annotated[int, Field(description="Maximum entries listed", ge=1, le=200)] = 20,
 ) -> str:
@@ -1048,47 +1097,86 @@ async def timetable(
         return _unknown_line(line)
     first = full_day[0] if full_day else None
     last = full_day[-1] if full_day else None
-    return format_timetable(
-        full_day[:limit], group.name, day.isoformat(), first=first, last=last
+    return _result(
+        format_timetable(full_day[:limit], group.name, day.isoformat(), first=first, last=last),
+        full_day[:limit],
     )
 
 
-@mcp.tool(annotations=_annotations("Trip planner"))
+@mcp.tool(output_schema=None, annotations=_annotations("Trip planner"))
+@measured
 async def plan_trip(
-    origin: Annotated[str, Field(description="Stop you leave from: name or GTFS stop id")],
+    origin: Annotated[
+        str, Field(max_length=256, description="Stop you leave from: name or GTFS stop id")
+    ],
     destination: Annotated[
-        str, Field(description="Stop you are going to: name or GTFS stop id")
+        str, Field(max_length=256, description="Stop you are going to: name or GTFS stop id")
     ],
     departure_time: Annotated[
         str | None,
         Field(
+            max_length=256,
             description=(
                 "Leave at or after this time, HH:MM; defaults to now. A time "
                 "before 04:00 means the night after the service date"
-            )
+            ),
         ),
     ] = None,
     service_date: Annotated[
         str | None,
         Field(
+            max_length=256,
             description=(
                 "Date as YYYY-MM-DD; defaults to the current service day: "
                 "before 04:00 that is yesterday's date"
-            )
+            ),
         ),
     ] = None,
     limit: Annotated[int, Field(description="Maximum journeys listed", ge=1, le=10)] = 3,
+    arrival_time: Annotated[
+        str | None,
+        Field(
+            max_length=16,
+            description="Arrive at or before HH:MM; cannot be combined with departure_time",
+        ),
+    ] = None,
+    min_transfer_seconds: Annotated[
+        int,
+        Field(
+            ge=0,
+            le=1800,
+            description="Minimum change margin, in addition to estimated walking time",
+        ),
+    ] = 120,
+    max_walk_meters: Annotated[
+        float,
+        Field(
+            ge=0,
+            le=2000,
+            description="Maximum estimated transfer walk; zero keeps same-station changes only",
+        ),
+    ] = 0,
+    walking_speed_mps: Annotated[
+        float, Field(ge=0.5, le=3, description="Walking speed used to estimate transfer time")
+    ] = 1.4,
+    max_transfers: Annotated[
+        int, Field(ge=0, le=3, description="Maximum vehicle changes; search stays bounded")
+    ] = 1,
 ) -> str:
-    """Find concrete journeys between two stops, direct or with one change.
+    """Find scheduled journeys with bounded transfers or an arrival deadline.
 
     Answers "how do I get from Quinconces to Mériadeck" with actual vehicles
     and times from the printed timetable: which line to board, towards which
-    terminus, where to change and how long the wait is. Journeys needing two
-    changes or more are not searched. When nothing runs any more that
+    terminus, where to change and how long the wait is. Set max_transfers
+    for up to three changes, and arrival_time for an arrival deadline.
+    Walking is estimated from coordinates, without an accessibility promise.
+    When nothing runs any more that
     service day, the first journeys of the next one are given instead, and
     said so. Times are scheduled ones; check next_departures at the origin
     for live delays before leaving.
     """
+    if arrival_time and departure_time:
+        return _result("Choose departure_time or arrival_time, not both.", status="invalid_input")
     origin_group = await _resolve_group(origin)
     if origin_group is None:
         return f"No stop matches {origin!r}. Try find_stop to look it up."
@@ -1104,10 +1192,11 @@ async def plan_trip(
     except ValueError:
         return f"Invalid date {service_date!r}. Use the YYYY-MM-DD format."
 
-    if departure_time:
-        after = _parse_clock(departure_time)
+    requested_time = arrival_time or departure_time
+    if requested_time:
+        after = _parse_clock(requested_time)
         if after is None:
-            return f"Invalid time {departure_time!r}. Use the HH:MM format."
+            return f"Invalid time {requested_time!r}. Use the HH:MM format."
     elif day == _current_service_day(now):
         after = _seconds_into_service_day(day, now)
     else:
@@ -1117,6 +1206,13 @@ async def plan_trip(
     after_text = gtfs_text(after)
 
     engine = await get_engine()
+    options = {
+        "min_transfer_seconds": min_transfer_seconds,
+        "max_walk_meters": max_walk_meters,
+        "walking_speed_mps": walking_speed_mps,
+        "max_transfers": max_transfers,
+        "arrive_by": bool(arrival_time),
+    }
     itineraries = await asyncio.to_thread(
         planner.plan_trips,
         engine,
@@ -1125,9 +1221,10 @@ async def plan_trip(
         day,
         after_text,
         limit,
+        **options,
     )
     next_day: date | None = None
-    if not itineraries:
+    if not itineraries and not arrival_time:
         # Past the last run, "nothing" is a poor answer to someone standing at
         # the stop: what they need next is the first journey of the following
         # service day. One retry from its first departure, never a chain, so
@@ -1141,24 +1238,66 @@ async def plan_trip(
             following,
             gtfs_text(0),
             limit,
+            **options,
         )
         if itineraries:
             next_day = following
-    return format_itineraries(
+    text = format_itineraries(
         itineraries,
         origin_group.name,
         destination_group.name,
         day.isoformat(),
         after_text,
         next_day=next_day.isoformat() if next_day else None,
+        arrive_by=bool(arrival_time),
+        max_transfers=max_transfers,
+    )
+    alerts = []
+    alert_quality = None
+    if itineraries:
+        names, _ = await _name_maps()
+        try:
+            published = await gtfs_rt.service_alerts(get_settings(), route_names=names)
+            alert_quality = getattr(published, "quality", None)
+            routes = {leg.line_id for trip in itineraries for leg in trip.legs}
+            stops = {
+                sid
+                for trip in itineraries
+                for leg in trip.legs
+                for sid in (leg.board_stop_id, leg.alight_stop_id)
+            }
+            alerts = [
+                alert
+                for alert in published
+                if routes.intersection(alert.line_ids) or stops.intersection(alert.stop_ids)
+            ]
+        except gtfs_rt.GtfsRtError as exc:
+            alert_quality = exc.quality
+    return _result(
+        text
+        + format_alert_summary(alerts)
+        + "\nOther journeys may exist outside the searched time window. "
+        "Transfer walks are estimated.",
+        {
+            "itineraries": itineraries,
+            "alerts": alerts,
+            "search_exhaustive": False,
+            "walking_distance_is_estimated": True,
+        },
+        sources=[alert_quality] if itineraries else (),
+        status="ok" if itineraries else "empty",
     )
 
 
-@mcp.tool(annotations=_annotations("Vehicle positions"))
+@mcp.tool(output_schema=None, annotations=_annotations("Vehicle positions"))
+@measured
 async def vehicle_positions(
-    line: Annotated[str | None, Field(description="Restrict to one line, e.g. 'B'")] = None,
+    line: Annotated[
+        str | None, Field(max_length=256, description="Restrict to one line, e.g. 'B'")
+    ] = None,
     near_stop: Annotated[
-        str | None, Field(description="Only vehicles within about a kilometre of this stop")
+        str | None,
+        Field(max_length=256, description="Only vehicles within about a kilometre of this stop"),
     ] = None,
 ) -> str:
     """Show where vehicles currently are on the network.
@@ -1189,8 +1328,11 @@ async def vehicle_positions(
             settings, line=line, bbox=bbox, route_names=route_names, stop_names=stop_names
         )
     except gtfs_rt.GtfsRtError as exc:
-        return f"Vehicle feed unavailable: {exc}"
+        return _result(
+            f"Vehicle feed unavailable: {exc}", sources=[exc.quality], status="unavailable"
+        )
 
+    vehicle_quality = getattr(vehicles, "quality", None)
     for vehicle in vehicles:
         _apply_mode(vehicle, by_id, by_name)
         # TBM puts the terminus in vehicle.label rather than a fleet number,
@@ -1203,7 +1345,10 @@ async def vehicle_positions(
     # SAEIV adds delay and wheelchair accessibility when a token is configured;
     # without one this returns the list untouched.
     vehicles = await saeiv.enrich_vehicles(settings, vehicles)
-    return format_vehicles(vehicles)
+    sources = [vehicle_quality]
+    if settings.saeiv_token:
+        sources.append(getattr(vehicles, "enrichment_quality", None))
+    return _result(format_vehicles(vehicles), vehicles, sources=sources)
 
 
 async def _resolve_position(near: str) -> tuple[float, float] | str:
@@ -1240,13 +1385,19 @@ _BM_OPENDATA_DISABLED_MESSAGE = (
 )
 
 
-@mcp.tool(annotations=_annotations("Bike stations"))
+@mcp.tool(output_schema=None, annotations=_annotations("Bike stations"))
+@measured
 async def bike_stations(
     near: Annotated[
-        str | None, Field(description="Stop or place name to search around, e.g. 'Quinconces'")
+        str | None,
+        Field(max_length=256, description="Stop or place name to search around, e.g. 'Quinconces'"),
     ] = None,
-    latitude: Annotated[float | None, Field(description="Latitude to search around")] = None,
-    longitude: Annotated[float | None, Field(description="Longitude to search around")] = None,
+    latitude: Annotated[
+        float | None, Field(ge=-90, le=90, description="Latitude to search around")
+    ] = None,
+    longitude: Annotated[
+        float | None, Field(ge=-180, le=180, description="Longitude to search around")
+    ] = None,
     radius_m: Annotated[int, Field(description="Search radius in metres", ge=50, le=5000)] = 500,
     limit: Annotated[int, Field(description="Maximum results", ge=1, le=50)] = 10,
 ) -> str:
@@ -1268,19 +1419,29 @@ async def bike_stations(
         lat, lon = resolved
 
     stations = await bm_opendata.bike_stations(settings, lat, lon, radius_m, limit)
-    return format_bike_stations(stations, near=near)
+    quality = getattr(stations, "quality", None)
+    text = (
+        "Bike station source unavailable; availability cannot be determined."
+        if quality and quality.status == "unavailable"
+        else format_bike_stations(stations, near=near)
+    )
+    return _result(text, list(stations), sources=[quality])
 
 
-@mcp.tool(annotations=_annotations("Park and ride"))
+@mcp.tool(output_schema=None, annotations=_annotations("Park and ride"))
+@measured
 async def park_and_ride(
     near: Annotated[
-        str | None, Field(description="Stop or place name to search around, e.g. 'Quinconces'")
+        str | None,
+        Field(max_length=256, description="Stop or place name to search around, e.g. 'Quinconces'"),
     ] = None,
-    latitude: Annotated[float | None, Field(description="Latitude to search around")] = None,
-    longitude: Annotated[float | None, Field(description="Longitude to search around")] = None,
-    radius_m: Annotated[
-        int, Field(description="Search radius in metres", ge=50, le=20000)
-    ] = 2000,
+    latitude: Annotated[
+        float | None, Field(ge=-90, le=90, description="Latitude to search around")
+    ] = None,
+    longitude: Annotated[
+        float | None, Field(ge=-180, le=180, description="Longitude to search around")
+    ] = None,
+    radius_m: Annotated[int, Field(description="Search radius in metres", ge=50, le=20000)] = 2000,
     limit: Annotated[int, Field(description="Maximum results", ge=1, le=50)] = 10,
     include_paid_parking: Annotated[
         bool,
@@ -1313,15 +1474,27 @@ async def park_and_ride(
     parkings = await bm_opendata.park_and_ride(
         settings, lat, lon, radius_m, limit, park_and_ride_only=not include_paid_parking
     )
-    return format_park_and_ride(parkings, near=near)
+    quality = getattr(parkings, "quality", None)
+    text = (
+        "Parking source unavailable; availability cannot be determined."
+        if quality and quality.status == "unavailable"
+        else format_park_and_ride(parkings, near=near)
+    )
+    return _result(text, list(parkings), sources=[quality])
 
 
-@mcp.tool(annotations=_annotations("Service alerts"))
+@mcp.tool(output_schema=None, annotations=_annotations("Service alerts"))
+@measured
 async def service_alerts(
-    line: Annotated[str | None, Field(description="Restrict to one line, e.g. 'C'")] = None,
+    line: Annotated[
+        str | None, Field(max_length=256, description="Restrict to one line, e.g. 'C'")
+    ] = None,
     stop: Annotated[
         str | None,
-        Field(description="Restrict to alerts affecting one stop, by name or GTFS stop id"),
+        Field(
+            max_length=256,
+            description="Restrict to alerts affecting one stop, by name or GTFS stop id",
+        ),
     ] = None,
 ) -> str:
     """List current disruptions on the network.
@@ -1337,8 +1510,11 @@ async def service_alerts(
     try:
         alerts = await gtfs_rt.service_alerts(settings, line=line, route_names=route_names)
     except gtfs_rt.GtfsRtError as exc:
-        return f"Alert feed unavailable: {exc}"
+        return _result(
+            f"Alert feed unavailable: {exc}", sources=[exc.quality], status="unavailable"
+        )
 
+    alert_quality = getattr(alerts, "quality", None)
     if stop:
         group = await _resolve_group(stop)
         if group is None:
@@ -1347,10 +1523,11 @@ async def service_alerts(
         route_ids = await asyncio.to_thread(gtfs_static.routes_serving_stops, engine, group.ids)
         alerts = _filter_alerts_by_stop(alerts, group, route_ids)
 
-    return format_alerts(alerts)
+    return _result(format_alerts(alerts), alerts, sources=[alert_quality])
 
 
-@mcp.tool(annotations=_annotations("Feed status"))
+@mcp.tool(output_schema=None, annotations=_annotations("Feed status"))
+@measured
 async def feed_status() -> str:
     """Report how fresh every data source is, and the state of the local cache.
 
@@ -1385,7 +1562,9 @@ async def feed_status() -> str:
         stop_count=info.get("stop_count"),
         route_count=info.get("route_count"),
     )
-    return format_feed_status(status)
+    from .source_quality import all_source_statuses
+
+    return _result(format_feed_status(status), status, sources=all_source_statuses())
 
 
 def _redact(url: str) -> str:
@@ -1482,7 +1661,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         middleware = _http_middleware(settings)
         if middleware is not None:
             run_kwargs["middleware"] = middleware
-        elif not _is_loopback(args.host):
+        if not settings.http_token and not _is_loopback(args.host):
             # No credential and reachable from outside this machine: every MCP
             # tool (including the ones that hit live upstream feeds) would be
             # open to anyone who can route to this host and port.

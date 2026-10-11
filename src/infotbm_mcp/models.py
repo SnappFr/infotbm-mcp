@@ -88,6 +88,7 @@ class Departure(BaseModel):
     scheduled: datetime | None = None
     expected: datetime | None = None
     delay_seconds: int | None = None
+    delay_is_estimate: bool = False
     cancelled: bool = False
     realtime: bool = Field(
         default=True,
@@ -111,6 +112,8 @@ class ScheduledDeparture(BaseModel):
     )
     service_date: str = Field(description="Service date in ISO format, YYYY-MM-DD")
     trip_id: str
+    stop_id: str | None = None
+    stop_sequence: int | None = None
 
 
 def gtfs_seconds(gtfs_time: str) -> int:
