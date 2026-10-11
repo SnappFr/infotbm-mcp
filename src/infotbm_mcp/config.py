@@ -161,4 +161,7 @@ def setup_logging() -> logging.Logger:
         fmt="%(asctime)s %(levelname)-8s %(name)s %(message)s",
         stream=sys.stderr,
     )
+    # Request URLs include credentials in query strings on several feeds.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     return logger

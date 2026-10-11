@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
@@ -50,18 +52,19 @@ class _Entry[T]:
 class TTLCache:
     """Async-safe, in-memory cache where each entry carries its own TTL.
 
-    The cache has no eviction policy beyond expiry: entries are only
-    replaced, never proactively removed, since the sources in this package
-    use a small, fixed set of keys (one per upstream feed or stop). This is
-    intentional; a general-purpose cache with size limits or LRU eviction
-    would be speculative generality this codebase does not need.
+    Successful and failed requests have separate TTLs. Idle locks are removed
+    immediately, but a lock with any holder or waiter remains registered until
+    its final caller leaves, so eviction never splits one key into two flights.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, max_entries: int = 1024, failure_ttl: float = 5) -> None:
         """Initialise an empty cache with no cached entries or locks."""
         self._entries: dict[str, _Entry] = {}
         self._locks: dict[str, asyncio.Lock] = {}
-        self._locks_guard = asyncio.Lock()
+        self._lock_users: dict[str, int] = {}
+        self._failures: dict[str, _Entry[Exception]] = {}
+        self.max_entries = max(1, max_entries)
+        self.failure_ttl = max(0, min(failure_ttl, 30))
 
     async def get_or_set[T](
         self,
@@ -96,39 +99,136 @@ class TTLCache:
         already refreshed the entry while this one was waiting for the lock,
         in which case that fresher value is reused instead of fetching twice.
         """
+        self._prune()
         entry = self._entries.get(key)
         if entry is not None and entry.expires_at > time.monotonic():
+            _metric("cache_hit")
             return entry.value
+        _metric("cache_miss")
+        # Register synchronously before yielding; queued users must pin the lock.
+        lock = self._locks.setdefault(key, asyncio.Lock())
+        self._lock_users[key] = self._lock_users.get(key, 0) + 1
+        try:
+            async with lock:
+                # Waiters must reuse the same result, even under eviction pressure.
+                entry = self._entries.get(key)
+                if entry is not None and entry.expires_at > time.monotonic():
+                    return entry.value
+                failure = self._failures.get(key)
+                if failure is not None and failure.expires_at > time.monotonic():
+                    _metric("cache_negative_hit")
+                    raise failure.value.with_traceback(None)
+                try:
+                    value = await fetch()
+                except Exception as exc:
+                    if self.failure_ttl:
+                        self._failures[key] = _Entry(exc, time.monotonic() + self.failure_ttl)
+                        self._prune()
+                    raise
+                self._failures.pop(key, None)
+                self._entries[key] = _Entry(value=value, expires_at=time.monotonic() + ttl)
+                self._prune()
+                return value
+        finally:
+            self._lock_users[key] -= 1
+            if self._lock_users[key] == 0:
+                del self._lock_users[key]
+                del self._locks[key]
+                self._prune()
 
-        lock = await self._lock_for(key)
-        async with lock:
-            # Re-check: whoever held the lock before us may have already
-            # populated a fresh entry, making our own fetch unnecessary.
-            entry = self._entries.get(key)
-            if entry is not None and entry.expires_at > time.monotonic():
-                return entry.value
+    def _prune(self) -> None:
+        """Remove expired values and bound storage without removing active locks."""
+        now = time.monotonic()
+        for entries in (self._entries, self._failures):
+            for key in tuple(entries):
+                if entries[key].expires_at <= now:
+                    del entries[key]
+        while len(self._entries) + len(self._failures) > self.max_entries:
+            candidate = next(
+                ((entries, key) for entries in (self._entries, self._failures)
+                 for key in entries if key not in self._lock_users), None
+            )
+            if candidate is None:
+                # In-flight results are pinned until their last waiter returns;
+                # final cleanup brings storage back within the configured bound.
+                break
+            entries, key = candidate
+            del entries[key]
 
-            value = await fetch()
-            self._entries[key] = _Entry(value=value, expires_at=time.monotonic() + ttl)
-            return value
 
-    async def _lock_for(self, key: str) -> asyncio.Lock:
-        """Return the per-key lock used to coalesce concurrent fetches.
+_metrics: Counter[str] = Counter()
+_metrics_hook: Callable[[str, float], None] | None = None
+_upstream_limit = 8
+_upstream_semaphore: asyncio.Semaphore | None = None
+_upstream_loop: asyncio.AbstractEventLoop | None = None
 
-        Parameters
-        ----------
-        key : str
-            Cache key the lock guards.
 
-        Returns
-        -------
-        asyncio.Lock
-            A lock private to this key, created on first use and reused for
-            the lifetime of the cache.
-        """
-        async with self._locks_guard:
-            lock = self._locks.setdefault(key, asyncio.Lock())
-        return lock
+def _metric(name: str, value: float = 1) -> None:
+    """Record inexpensive process counters and notify an optional observer."""
+    _metrics[name] += value
+    if _metrics_hook is not None:
+        try:
+            _metrics_hook(name, value)
+        except Exception:
+            logger.debug("Source metrics observer failed")
+
+
+def cache_metrics() -> dict[str, float]:
+    """Read upstream and cache counters without making network requests."""
+    return dict(_metrics)
+
+
+def configure_upstream(
+    limit: int = 8, metrics_hook: Callable[[str, float], None] | None = None
+) -> None:
+    """Configure the process concurrency budget, preserving unchanged state."""
+    global _upstream_limit, _upstream_semaphore, _metrics_hook
+    limit = max(1, limit)
+    if limit != _upstream_limit:
+        _upstream_limit = limit
+        _upstream_semaphore = None
+    if metrics_hook is not None:
+        _metrics_hook = metrics_hook
+
+
+class _CredentialFilter(logging.Filter):
+    """Remove credential query parameters from third-party HTTP logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Replace the rendered message before it reaches logging handlers."""
+        message = record.getMessage()
+        record.msg = re.sub(
+            r"(?i)((?:apiKey|AccountKey|key|token)=)[^&\s\"']+", r"\1[redacted]", message
+        )
+        record.args = ()
+        return True
+
+
+for _logger_name in ("httpx", "httpcore"):
+    logging.getLogger(_logger_name).addFilter(_CredentialFilter())
+
+
+async def upstream_get(client: httpx.AsyncClient, url: str, *, source: str, **kwargs):
+    """Run a GET within the process budget and record count and elapsed time."""
+    global _upstream_semaphore, _upstream_loop
+    loop = asyncio.get_running_loop()
+    if _upstream_semaphore is None or _upstream_loop is not loop:
+        _upstream_semaphore = asyncio.Semaphore(_upstream_limit)
+        _upstream_loop = loop
+    async with _upstream_semaphore:
+        start = time.monotonic()
+        _metric("upstream_requests")
+        _metric(f"upstream_requests:{source.split(':')[0]}")
+        try:
+            response = await client.get(url, **kwargs)
+            if response.status_code >= 400:
+                _metric("upstream_http_errors")
+            return response
+        except httpx.HTTPError:
+            _metric("upstream_transport_errors")
+            raise
+        finally:
+            _metric("upstream_seconds", time.monotonic() - start)
 
 
 # Module-level, not per-source: one shared client per process is the whole
@@ -208,4 +308,5 @@ async def _close_quietly(client: httpx.AsyncClient) -> None:
     try:
         await client.aclose()
     except Exception:
-        logger.debug("Could not close the shared HTTP client", exc_info=True)
+        # A transport exception may retain a credential-bearing request URL.
+        logger.debug("Could not close the shared HTTP client")

@@ -13,7 +13,155 @@ import httpx
 import pytest
 
 from infotbm_mcp import cache as cache_module
-from infotbm_mcp.cache import TTLCache, aclose_shared_client, get_shared_client
+from infotbm_mcp.cache import (
+    TTLCache,
+    aclose_shared_client,
+    cache_metrics,
+    configure_upstream,
+    get_shared_client,
+    upstream_get,
+)
+
+
+async def test_failures_are_coalesced_and_retried_after_backoff(clock) -> None:
+    """An outage is retried once after a bounded negative-cache window."""
+    cache = TTLCache(failure_ttl=5)
+    calls = 0
+
+    async def fetch() -> str:
+        """Simulate a failed upstream request."""
+        nonlocal calls
+        calls += 1
+        raise ValueError("unavailable")
+
+    for _ in range(3):
+        with pytest.raises(ValueError):
+            await cache.get_or_set("broken", 100, fetch)
+    assert calls == 1
+    clock.value = 6
+    with pytest.raises(ValueError):
+        await cache.get_or_set("broken", 100, fetch)
+    assert calls == 2
+
+
+async def test_storage_and_idle_locks_are_bounded(clock) -> None:
+    """Many stop identifiers cannot leave unlimited values or idle locks."""
+    cache = TTLCache(max_entries=3)
+
+    async def fetch() -> str:
+        """Return a small successful payload."""
+        return "value"
+
+    for number in range(20):
+        await cache.get_or_set(str(number), 10, fetch)
+    assert len(cache._entries) <= 3
+    assert len(cache._locks) == 0
+
+
+async def test_eviction_pressure_preserves_an_inflight_keys_waiters() -> None:
+    """A small cache must never replace a lock with active holders or waiters."""
+    cache = TTLCache(max_entries=1)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def fetch() -> str:
+        """Hold one fetch until competing keys have exercised eviction."""
+        nonlocal calls
+        calls += 1
+        started.set()
+        await release.wait()
+        return "pinned"
+
+    async def other() -> str:
+        """Complete an unrelated cache key without waiting for the pinned key."""
+        return "other"
+
+    tasks = [asyncio.create_task(cache.get_or_set("pinned", 60, fetch)) for _ in range(8)]
+    await started.wait()
+    for number in range(4):
+        await cache.get_or_set(str(number), 60, other)
+    release.set()
+    assert await asyncio.gather(*tasks) == ["pinned"] * 8
+    assert calls == 1
+    assert len(cache._entries) <= 1
+    assert not cache._locks
+
+
+async def test_cancelled_waiter_does_not_leak_a_lock_or_cancel_the_holder() -> None:
+    """Cancelled tool calls release their reference while preserving other callers."""
+    cache = TTLCache()
+    release = asyncio.Event()
+
+    async def fetch() -> int:
+        """Pause one upstream operation while another caller is cancelled."""
+        await release.wait()
+        return 1
+
+    holder = asyncio.create_task(cache.get_or_set("key", 10, fetch))
+    waiter = asyncio.create_task(cache.get_or_set("key", 10, fetch))
+    await asyncio.sleep(0)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    release.set()
+    assert await holder == 1
+    assert not cache._locks
+
+
+async def test_concurrent_failures_coalesce_and_success_resets_backoff(clock) -> None:
+    """Many failed requests produce one attempt, followed by a successful retry."""
+    cache = TTLCache(failure_ttl=5)
+    calls = 0
+
+    async def fetch() -> int:
+        """Fail once and then recover after the negative entry expires."""
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0)
+        if calls == 1:
+            raise ValueError("outage")
+        return 42
+
+    results = await asyncio.gather(
+        *(cache.get_or_set("key", 10, fetch) for _ in range(8)), return_exceptions=True
+    )
+    assert all(isinstance(result, ValueError) for result in results)
+    assert calls == 1
+    clock.value = 6
+    assert await cache.get_or_set("key", 10, fetch) == 42
+    assert not cache._failures
+    assert calls == 2
+
+
+async def test_upstream_budget_limits_different_sources_and_preserves_same_configuration() -> None:
+    """The process-wide budget applies even when upstream request keys differ."""
+    configure_upstream(2)
+    active = 0
+    peak = 0
+    before = cache_metrics().get("upstream_requests", 0)
+
+    class Client:
+        """A yielding local client that measures simultaneous network operations."""
+
+        async def get(self, url: str) -> httpx.Response:
+            """Track request concurrency without performing a real network request."""
+            nonlocal active, peak
+            active += 1
+            peak = max(active, peak)
+            configure_upstream(2)
+            await asyncio.sleep(0)
+            active -= 1
+            return httpx.Response(200)
+
+    try:
+        await asyncio.gather(
+            *(upstream_get(Client(), "http://mock", source=str(n)) for n in range(10))
+        )
+    finally:
+        configure_upstream(8)
+    assert peak == 2
+    assert cache_metrics()["upstream_requests"] - before == 10
 
 
 class _FakeClock:

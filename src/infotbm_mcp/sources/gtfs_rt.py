@@ -26,6 +26,7 @@ All three are parsed with :mod:`google.transit.gtfs_realtime_pb2` from the
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -33,9 +34,17 @@ import httpx
 from google.protobuf.message import DecodeError
 from google.transit import gtfs_realtime_pb2
 
-from ..cache import TTLCache, get_shared_client
+from ..cache import TTLCache, get_shared_client, upstream_get
 from ..config import MECATRAN_BASE, Settings
+from ..errors import SourceError, http_failure
 from ..models import FeedHealth, ServiceAlert, VehiclePosition
+from ..source_quality import (
+    QualityList,
+    SourceQuality,
+    publish_source,
+    record_source,
+    source_status,
+)
 
 logger = logging.getLogger("infotbm_mcp.sources.gtfs_rt")
 
@@ -69,7 +78,7 @@ _EFFECT_NAMES: dict[int, str] = {
 }
 
 
-class GtfsRtError(Exception):
+class GtfsRtError(SourceError):
     """Raised when a GTFS-RT feed cannot be fetched or decoded.
 
     Covers network failures, non-2xx responses, and payloads that are not
@@ -129,20 +138,46 @@ async def _fetch_bytes(settings: Settings, feed: FeedName) -> bytes:
     path = _FEED_PATHS[feed]
     url = f"{MECATRAN_BASE}{path}"
 
-    async def fetch() -> bytes:
+    async def fetch() -> tuple[bytes, SourceQuality]:
         try:
             client = await get_shared_client()
-            response = await client.get(
-                url, params={"apiKey": settings.api_key}, timeout=settings.http_timeout
+            response = await upstream_get(
+                client, url, source=f"gtfsrt:{feed}",
+                params={"apiKey": settings.api_key}, timeout=settings.http_timeout
             )
             response.raise_for_status()
-            return response.content
+            message = gtfs_realtime_pb2.FeedMessage()
+            try:
+                message.ParseFromString(response.content)
+            except DecodeError:
+                raise GtfsRtError(f"gtfsrt:{feed}", "invalid_protobuf") from None
+            if not message.IsInitialized():
+                raise GtfsRtError(f"gtfsrt:{feed}", "invalid_protobuf")
+            try:
+                observed_at = (
+                    datetime.fromtimestamp(message.header.timestamp, UTC)
+                    if message.header.HasField("timestamp") else None
+                )
+            except (ValueError, OverflowError, OSError):
+                raise GtfsRtError(f"gtfsrt:{feed}", "invalid_timestamp") from None
+            quality = record_source(
+                f"gtfsrt:{feed}", observed_at=observed_at, empty=not message.entity,
+                stale_after_seconds=300 if feed == "alerts" else 120,
+            )
+            return response.content, quality
         except httpx.HTTPError as exc:
-            raise GtfsRtError(f"GTFS-RT request to {feed!r} failed: {exc}") from exc
+            error = GtfsRtError(f"gtfsrt:{feed}", *http_failure(exc))
+            record_source(error.source, unavailable=True, detail=str(error))
+            raise error from None
+        except GtfsRtError as exc:
+            record_source(exc.source, unavailable=True, detail=str(exc))
+            raise
 
-    return await _cache.get_or_set(
+    raw, quality = await _cache.get_or_set(
         f"gtfsrt:{feed}:{settings.api_key}", _feed_ttl(settings, feed), fetch
     )
+    publish_source(quality)
+    return raw
 
 
 async def _fetch_feed_message(
@@ -172,8 +207,8 @@ async def _fetch_feed_message(
     message = gtfs_realtime_pb2.FeedMessage()
     try:
         message.ParseFromString(raw)
-    except DecodeError as exc:
-        raise GtfsRtError(f"GTFS-RT feed {feed!r} is not valid protobuf: {exc}") from exc
+    except DecodeError:
+        raise GtfsRtError(f"gtfsrt:{feed}", "invalid_protobuf") from None
     return message
 
 
@@ -294,7 +329,8 @@ async def vehicle_positions(
             )
         )
 
-    return positions
+    quality = source_status("gtfsrt:vehicles")
+    return QualityList(positions, quality=quality) if quality else positions
 
 
 async def service_alerts(
@@ -377,7 +413,8 @@ async def service_alerts(
             )
         )
 
-    return alerts
+    quality = source_status("gtfsrt:alerts")
+    return QualityList(alerts, quality=quality) if quality else alerts
 
 
 def _is_active(alert: gtfs_realtime_pb2.Alert, now: datetime) -> bool:
@@ -481,6 +518,70 @@ async def trip_updates(settings: Settings) -> dict[str, int]:
                 break
 
     return delays
+
+
+@dataclass(frozen=True)
+class StopDelay:
+    """A stop prediction or explicitly labelled trip-level delay estimate."""
+
+    delay_seconds: int
+    is_estimate: bool = False
+
+
+@dataclass
+class StopTripUpdates:
+    """Index realtime delay predictions by trip and stop identifier or sequence."""
+
+    by_stop: dict[tuple[str, str], int] = field(default_factory=dict)
+    by_sequence: dict[tuple[str, int], int] = field(default_factory=dict)
+    by_trip: dict[str, int] = field(default_factory=dict)
+    quality: SourceQuality | None = None
+
+    def for_stop(
+        self, trip_id: str, stop_id: str | None = None, stop_sequence: int | None = None
+    ) -> StopDelay | None:
+        """Prefer the exact stop update, falling back to a labelled trip estimate."""
+        if stop_sequence is not None and (trip_id, stop_sequence) in self.by_sequence:
+            return StopDelay(self.by_sequence[trip_id, stop_sequence])
+        if stop_id is not None and (trip_id, stop_id) in self.by_stop:
+            return StopDelay(self.by_stop[trip_id, stop_id])
+        if trip_id in self.by_trip:
+            return StopDelay(self.by_trip[trip_id], is_estimate=True)
+        return None
+
+
+async def stop_trip_updates(settings: Settings) -> StopTripUpdates:
+    """Fetch an indexed stop-specific complement to the legacy trip summary.
+
+    Departure predictions take precedence over arrival predictions for a stop.
+    The trip fallback retains the legacy first arrival/departure summary and is
+    marked as an estimate whenever the requested stop has no own prediction.
+    """
+    message = await _fetch_feed_message(settings, "trip_updates")
+    result = StopTripUpdates(quality=source_status("gtfsrt:trip_updates"))
+    for entity in message.entity:
+        if not entity.HasField("trip_update") or not entity.trip_update.trip.trip_id:
+            continue
+        trip = entity.trip_update
+        trip_id = trip.trip.trip_id
+        for update in trip.stop_time_update:
+            arrival = (
+                update.arrival.delay
+                if update.HasField("arrival") and update.arrival.HasField("delay") else None
+            )
+            departure = (
+                update.departure.delay
+                if update.HasField("departure") and update.departure.HasField("delay") else None
+            )
+            delay = departure if departure is not None else arrival
+            if delay is None:
+                continue
+            result.by_trip.setdefault(trip_id, arrival if arrival is not None else delay)
+            if update.stop_id:
+                result.by_stop[trip_id, update.stop_id] = delay
+            if update.HasField("stop_sequence"):
+                result.by_sequence[trip_id, update.stop_sequence] = delay
+    return result
 
 
 async def feed_health(settings: Settings, feed: FeedName) -> FeedHealth:
