@@ -7,8 +7,10 @@
 #
 # Usage:
 #   docker compose -f compose.test.yaml up -d --wait
-#   DATABASE_URL=postgresql+psycopg://tbm:tbm@localhost:5432/tbm uv run pytest
-#   DATABASE_URL=mysql+pymysql://tbm:tbm@localhost:3306/tbm uv run pytest
+#   uv sync --frozen --extra postgres --extra mysql
+#   INFOTBM_REQUIRE_DB=1 uv run --frozen pytest tests/test_db_backends.py -q
+# Override host ports with INFOTBM_TEST_POSTGRES_PORT / INFOTBM_TEST_MYSQL_PORT,
+# and point tests at them with INFOTBM_TEST_POSTGRES_URL / INFOTBM_TEST_MYSQL_URL.
 #   docker compose -f compose.test.yaml down -v
 services:
   postgres:
@@ -18,7 +20,7 @@ services:
       POSTGRES_USER: tbm
       POSTGRES_PASSWORD: tbm
     ports:
-      - "5432:5432"
+      - "${INFOTBM_TEST_POSTGRES_PORT:-5432}:5432"
     tmpfs:
       # Keeps the whole data directory in memory: fast, and nothing is left
       # behind when the container stops.
@@ -40,9 +42,6 @@ services:
       # password of its own so the server does not refuse to start.
       MYSQL_ROOT_PASSWORD: tbm
     command:
-      # LOCAL INFILE is off by default since MySQL 8; the GTFS import path
-      # needs it for bulk-loading CSV files with LOAD DATA LOCAL INFILE.
-      - --local-infile=1
       # Explicit utf8mb4 with the 8.4 default collation, spelled out rather
       # than left to image defaults, so a VARCHAR(255) index never hits the
       # old "Specified key was too long" trap: MySQL 8.4's default InnoDB
@@ -52,7 +51,7 @@ services:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_0900_ai_ci
     ports:
-      - "3306:3306"
+      - "${INFOTBM_TEST_MYSQL_PORT:-3306}:3306"
     tmpfs:
       - /var/lib/mysql
     healthcheck:

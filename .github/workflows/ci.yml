@@ -1,8 +1,7 @@
 # Lint and test on every push to main and every pull request.
 #
-# The suite is offline by design (see CLAUDE.md): no service container, no
-# network, nothing to provision here. The `db` marker tests skip themselves
-# when the Postgres/MySQL containers are absent, which is the case here.
+# Upstream HTTP remains mocked. A dedicated job requires both database
+# services so advertised backend support cannot pass through skipped tests.
 name: CI
 
 on:
@@ -40,13 +39,61 @@ jobs:
           enable-cache: true
 
       - name: Install the project
-        run: uv sync --all-extras --python ${{ matrix.python-version }}
+        run: uv sync --frozen --all-extras --python ${{ matrix.python-version }}
 
       - name: Lint
-        run: uv run ruff check .
+        run: uv run --frozen ruff check .
 
       - name: Test
-        run: uv run pytest -q
+        run: uv run --frozen pytest -q
+
+  databases:
+    name: PostgreSQL 17 and MySQL 8.4
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: tbm
+          POSTGRES_USER: tbm
+          POSTGRES_PASSWORD: tbm
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tbm -d tbm"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: tbm
+          MYSQL_USER: tbm
+          MYSQL_PASSWORD: tbm
+          MYSQL_ROOT_PASSWORD: tbm
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h localhost -u tbm --password=tbm"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      INFOTBM_REQUIRE_DB: "1"
+      INFOTBM_TEST_POSTGRES_URL: postgresql+psycopg://tbm:tbm@localhost:5432/tbm
+      INFOTBM_TEST_MYSQL_URL: mysql+pymysql://tbm:tbm@localhost:3306/tbm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install database drivers and project
+        run: uv sync --frozen --extra postgres --extra mysql --python 3.13
+      - name: Validate required database backends
+        run: uv run --frozen pytest tests/test_db_backends.py -q -ra
 
   docker:
     name: Docker build
