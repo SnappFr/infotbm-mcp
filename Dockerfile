@@ -74,7 +74,8 @@ ENV PATH="/app/.venv/bin:$PATH" \
     INFOTBM_CACHE_DIR=/data \
     INFOTBM_TRANSPORT=http \
     INFOTBM_HOST=0.0.0.0 \
-    INFOTBM_PORT=8000
+    INFOTBM_PORT=8000 \
+    INFOTBM_HTTP_RATE_LIMIT=120
 
 EXPOSE 8000
 
@@ -82,7 +83,7 @@ EXPOSE 8000
 # already a pass/fail check; no separate status inspection needed. curl is
 # not shipped in python:3.12-slim, which is why this uses the stdlib instead.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-  CMD python -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=2).read()"
+  CMD python -c "import os, urllib.request as u; u.urlopen('http://127.0.0.1:' + os.environ.get('INFOTBM_PORT', '8000') + '/health', timeout=2).read()"
 
 # ENTRYPOINT, not CMD: `docker run image --transport stdio` then appends to
 # it (`infotbm-mcp --transport stdio`) instead of replacing it outright, which
