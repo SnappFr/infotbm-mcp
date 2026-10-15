@@ -12,6 +12,14 @@ services:
   infotbm-mcp:
     build: .
     image: infotbm-mcp:local
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "${INFOTBM_PORT:-8000}:${INFOTBM_PORT:-8000}"
     environment:
