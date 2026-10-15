@@ -280,7 +280,9 @@ utilisateur non root et expose `HEALTHCHECK` sur `/health`. Les autres
 variables du tableau ci-dessous (`DATABASE_URL`, `BM_API_TOKEN`,
 `INFOTBM_HTTP_TOKEN`...) se passent pareil, en `-e`. Cela inclut
 `INFOTBM_GTFS_RETRY_SECONDS`, `INFOTBM_UPSTREAM_CONCURRENCY`,
-`INFOTBM_HTTP_RATE_LIMIT` et `INFOTBM_TRUSTED_PROXIES`. Le health check suit
+`INFOTBM_HTTP_RATE_LIMIT` et `INFOTBM_TRUSTED_PROXIES`. L'image embarque déjà
+les pilotes PostgreSQL et MySQL : un `DATABASE_URL` vers l'un d'eux suffit,
+sans reconstruire. Le health check suit
 `INFOTBM_PORT`. L'image et l'exemple public Compose activent une limite de
 120 requêtes par minute et par client ; le serveur lancé hors conteneur
 laisse cette limite désactivée par défaut.

@@ -32,18 +32,23 @@ WORKDIR /app
 # rather than `--locked`: the lockfile is trusted as-is, matching the
 # `uv run --frozen` convention everywhere else in this project (CLAUDE.md),
 # so uv never has reason to touch uv.lock mid-build.
+# The postgres and mysql extras ship in the image: DATABASE_URL is a runtime
+# setting, so a container pointed at a shared Postgres/MySQL cache must not
+# need a rebuild to get its driver. Both syncs must list the same extras,
+# because `uv sync` is exact and the second one would uninstall them.
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=uv.lock,target=uv.lock \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
     --mount=type=bind,source=README.md,target=README.md \
-    uv sync --frozen --no-install-project --no-editable --no-dev
+    uv sync --frozen --no-install-project --no-editable --no-dev \
+        --extra postgres --extra mysql
 
 # Now the project itself. VERSION/SETUPTOOLS_SCM_PRETEND_VERSION must be set
 # before this step, since it is where hatch-vcs actually resolves a version.
 COPY pyproject.toml uv.lock README.md ./
 COPY src/ src/
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-editable --no-dev
+    uv sync --frozen --no-editable --no-dev --extra postgres --extra mysql
 
 # --- Runtime stage --------------------------------------------------------
 FROM python:3.12-slim
