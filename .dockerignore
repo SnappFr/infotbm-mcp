@@ -42,6 +42,13 @@ tests/
 # Claude Code project state; irrelevant to the image and sometimes large.
 .claude/
 
+# Local agent state and code indexes are not build inputs.
+.agents/
+.codex/
+.omc/
+.codegraph/
+.codebase-memory/
+
 # Re-declared last since blocklist patterns are order-independent, but this
 # keeps intent obvious: never let a stray Dockerfile variant balloon context.
 Dockerfile*

@@ -18,7 +18,8 @@
 FROM python:3.12-slim AS builder
 
 ARG VERSION=0.0.0
-ENV SETUPTOOLS_SCM_PRETEND_VERSION=${VERSION}
+ENV SETUPTOOLS_SCM_PRETEND_VERSION=${VERSION} \
+    UV_LINK_MODE=copy
 
 # uv is pinned like any other dependency; a floating tag would defeat the
 # point of pinning everything else in uv.lock.
@@ -39,7 +40,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 # Now the project itself. VERSION/SETUPTOOLS_SCM_PRETEND_VERSION must be set
 # before this step, since it is where hatch-vcs actually resolves a version.
-COPY . .
+COPY pyproject.toml uv.lock README.md ./
+COPY src/ src/
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-editable --no-dev
 
@@ -50,16 +52,15 @@ LABEL org.opencontainers.image.source="https://github.com/obeone/infotbm-mcp" \
       org.opencontainers.image.description="MCP server for Bordeaux Métropole public transport (TBM)" \
       org.opencontainers.image.licenses="MIT"
 
-# Created before the --chown below: that flag resolves "app" against this
-# stage's own /etc/passwd, and a fresh stage does not inherit the builder's
-# user table. UID/GID above 10000 avoids colliding with a real account once
+# UID/GID above 10000 avoids colliding with a real account once
 # /data is bind-mounted from the host.
 RUN groupadd -r -g 10001 app && useradd -r -u 10001 -g app app
 
 WORKDIR /app
 # Only the prebuilt virtual environment crosses the stage boundary, so the
 # runtime image carries no source checkout, no build tools and no uv itself.
-COPY --from=builder --chown=app:app /app/.venv /app/.venv
+# Keep dependencies root-owned so the application cannot rewrite them.
+COPY --from=builder /app/.venv /app/.venv
 
 # /data is the GTFS download and SQLite cache (see config._default_cache_dir);
 # declaring it a volume keeps a rebuild from throwing away an already-imported
