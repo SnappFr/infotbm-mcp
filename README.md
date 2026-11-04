@@ -294,7 +294,7 @@ docker build -t infotbm-mcp .
 docker run -p 8000:8000 -e INFOTBM_HTTP_TOKEN=... -v infotbm-cache:/data infotbm-mcp
 ```
 
-La version du paquet vient du tag git (`hatch-vcs`, voir CLAUDE.md) : un
+La version du paquet vient du tag git (`hatch-vcs`, voir AGENTS.md) : un
 `docker build .` sans tag accessible retombe sur `0.0.0`, et un pipeline de
 release peut passer le vrai numéro avec `--build-arg VERSION=1.2.3`.
 `compose.yaml` fournit un exemple complet (volume nommé, health check,
