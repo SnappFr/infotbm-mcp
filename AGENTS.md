@@ -429,12 +429,12 @@ calendar. Arrival-by never rolls a missed deadline forward to tomorrow.
 - **`bm_opendata.py` (bike stations, park-and-ride) shares its XtraData
   plumbing with `saeiv.py` via `sources/_xtradata.py`** (`fetch_layer`,
   `is_enabled`), gated on the same `BM_API_TOKEN`. Its two layers,
-  `CI_VCUB_P` (VCub bikes) and `ST_PARK_P` (parkings/P+R), were verified live
+  `CI_VCUB_P` (VCub bikes) and `ST_PARK_P` (parkings/P+R), were first checked
   against Bordeaux Métropole's public opendatasoft mirror
-  (`opendata.bordeaux-metropole.fr`, no key needed) rather than against the
-  key-gated XtraData endpoint itself, since this project has no token to test
-  with; field names (`nbclassiq`, `nbelec`, `nbplaces`, `np_total`, `libres`,
-  `ta_type`, ...) come from that live check, not from documentation alone.
+  (`opendata.bordeaux-metropole.fr`, no key needed), then confirmed on
+  2026-11-05 against the key-gated XtraData endpoint with a real token; field
+  names (`nbclassiq`, `nbelec`, `nbplaces`, `np_total`, `libres`, `ta_type`,
+  ...) come from those live checks, not from documentation alone.
   `ST_PARK_P` mixes ordinary paid car parks with parc-relais in one layer;
   `park_and_ride()` filters to P+R via `ta_type`/`np_pr` since there is no
   dedicated boolean. A 60 s `TTLCache` entry, separate from SAEIV's, bounds
