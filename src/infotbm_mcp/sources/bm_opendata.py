@@ -162,7 +162,9 @@ def _row_to_parking(row: dict[str, Any]) -> ParkingLot | None:
     )
 
 
-async def _fetch_rows(settings: Settings, layer: str, cache_key: str) -> list[dict[str, Any]]:
+async def _fetch_rows(
+    settings: Settings, layer: str, cache_key: str, *, observed_at_field: str | None = None
+) -> list[dict[str, Any]]:
     """Fetch cached rows, preserving unavailable quality on failed retrievals.
 
     Parameters
@@ -174,6 +176,10 @@ async def _fetch_rows(settings: Settings, layer: str, cache_key: str) -> list[di
     cache_key : str
         Cache key namespace for this layer; the token is folded in so
         distinct tokens never share a cached answer.
+    observed_at_field : str, optional
+        Property forwarded to :func:`_xtradata.fetch_layer` as the feed
+        refresh time. Only the bike layer sets it: the park layer's date is
+        a per-record edit date.
 
     Returns
     -------
@@ -187,7 +193,9 @@ async def _fetch_rows(settings: Settings, layer: str, cache_key: str) -> list[di
     client = await get_shared_client()
 
     async def fetch() -> list[dict[str, Any]]:
-        return await _xtradata.fetch_layer(settings, client, layer)
+        return await _xtradata.fetch_layer(
+            settings, client, layer, observed_at_field=observed_at_field
+        )
 
     try:
         return await _cache.get_or_set(f"{cache_key}:{settings.saeiv_token}", _TTL_SECONDS, fetch)
@@ -263,7 +271,9 @@ async def bike_stations(
         Nearest first when a position was given, else alphabetical. Empty
         when disabled, unreachable, or the token is rejected — never raises.
     """
-    rows = await _fetch_rows(settings, _BIKES_LAYER, "bm_opendata:bikes")
+    rows = await _fetch_rows(
+        settings, _BIKES_LAYER, "bm_opendata:bikes", observed_at_field="mdate"
+    )
     stations = sorted(
         (s for row in rows if (s := _row_to_bike_station(row)) is not None),
         key=lambda s: s.name,
