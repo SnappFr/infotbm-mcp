@@ -10,6 +10,7 @@ or fake, is required for the no-token paths.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -362,3 +363,87 @@ class TestGracefulDegradation:
         await bm_opendata.bike_stations(settings_with_token)
 
         assert route.call_count == 1
+
+
+def _iso(delta_seconds: int) -> str:
+    """Return an ISO 8601 timestamp (UTC) ``delta_seconds`` before now."""
+    return (datetime.now(UTC) - timedelta(seconds=delta_seconds)).isoformat(timespec="seconds")
+
+
+class TestObservationTime:
+    """The bike layer reports its feed refresh time; the park layer must not."""
+
+    async def test_bike_observed_at_is_newest_mdate(
+        self, respx_mock, settings_with_token: Settings
+    ) -> None:
+        """observed_at equals the newest mdate among the features."""
+        older, newer = _iso(60), _iso(20)
+        respx_mock.get(BIKES_URL).mock(
+            return_value=httpx.Response(
+                200,
+                json=_collection(
+                    [
+                        _feature({**MERIADECK, "mdate": older}, -0.58, 44.84),
+                        _feature({**SAINT_BRUNO, "mdate": newer}, -0.59, 44.83),
+                    ]
+                ),
+            )
+        )
+
+        result = await bm_opendata.bike_stations(settings_with_token)
+
+        assert result.quality.observed_at == datetime.fromisoformat(newer)
+        assert result.quality.status == "ok"
+
+    async def test_old_mdate_makes_bike_quality_stale(
+        self, respx_mock, settings_with_token: Settings
+    ) -> None:
+        """An mdate older than 300 s marks the result stale."""
+        respx_mock.get(BIKES_URL).mock(
+            return_value=httpx.Response(
+                200,
+                json=_collection([_feature({**MERIADECK, "mdate": _iso(900)}, -0.58, 44.84)]),
+            )
+        )
+
+        result = await bm_opendata.bike_stations(settings_with_token)
+
+        assert result.quality.status == "stale"
+
+    async def test_missing_or_unparseable_mdate_leaves_observed_at_none(
+        self, respx_mock, settings_with_token: Settings
+    ) -> None:
+        """No usable mdate means observed_at None and status ok, without crashing."""
+        respx_mock.get(BIKES_URL).mock(
+            return_value=httpx.Response(
+                200,
+                json=_collection(
+                    [
+                        _feature(MERIADECK, -0.58, 44.84),
+                        _feature({**SAINT_BRUNO, "mdate": "not-a-date"}, -0.59, 44.83),
+                    ]
+                ),
+            )
+        )
+
+        result = await bm_opendata.bike_stations(settings_with_token)
+
+        assert result.quality.observed_at is None
+        assert result.quality.status == "ok"
+
+    async def test_park_and_ride_ignores_mdate(
+        self, respx_mock, settings_with_token: Settings
+    ) -> None:
+        """ST_PARK_P mdate is a record edit date, so observed_at stays None."""
+        respx_mock.get(PARKINGS_URL).mock(
+            return_value=httpx.Response(
+                200,
+                json=_collection(
+                    [_feature({**PARC_RELAIS_CANTINOLLE, "mdate": _iso(10)}, -0.5, 44.8)]
+                ),
+            )
+        )
+
+        result = await bm_opendata.park_and_ride(settings_with_token)
+
+        assert result.quality.observed_at is None

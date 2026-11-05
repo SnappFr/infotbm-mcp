@@ -21,7 +21,7 @@ import httpx
 from ..cache import upstream_get
 from ..config import SAEIV_BASE, Settings
 from ..errors import XtraDataError, http_failure
-from ..source_quality import QualityList, record_source
+from ..source_quality import QualityList, parse_observation, record_source
 
 logger = logging.getLogger("infotbm_mcp.sources._xtradata")
 
@@ -50,6 +50,7 @@ async def fetch_layer(
     layer: str,
     *,
     filter_: dict[str, Any] | None = None,
+    observed_at_field: str | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch and validate one XtraData GeoJSON layer.
 
@@ -71,6 +72,11 @@ async def fetch_layer(
         XtraData filter object. It is JSON-encoded into the ``filter`` query
         parameter as the API expects — this is a small ad hoc JSON dialect,
         not CQL.
+    observed_at_field : str, optional
+        Name of a feature property verified to be a feed refresh time (ISO
+        8601). The newest parseable value becomes the quality's
+        ``observed_at``; missing or unparseable values are ignored. Leave
+        unset for layers whose date is a per-record edit date.
 
     Returns
     -------
@@ -153,10 +159,17 @@ async def fetch_layer(
             if len(coordinates) >= 2:
                 row["lon"], row["lat"] = coordinates[0], coordinates[1]
         rows.append(row)
-    # Recorded XtraData shapes expose no verified observation timestamp.
-    # Geometry or record modification dates must not imply live occupancy age.
+    # Only layers whose date field was verified as a feed refresh time opt in
+    # via observed_at_field (CI_VCUB_P ``mdate``). Per-record edit dates
+    # (ST_PARK_P ``mdate``) and geometry must not imply live occupancy age.
+    observed_at = None
+    if observed_at_field is not None:
+        parsed = [
+            t for row in rows if (t := parse_observation(row.get(observed_at_field))) is not None
+        ]
+        observed_at = max(parsed, default=None)
     quality = record_source(
-        f"xtradata:{layer}", empty=not rows,
+        f"xtradata:{layer}", empty=not rows, observed_at=observed_at,
         stale_after_seconds=120 if layer == "SV_VEHIC_P" else 300,
     )
     return QualityList(rows, quality=quality)
