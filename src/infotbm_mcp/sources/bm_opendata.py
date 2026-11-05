@@ -12,14 +12,13 @@ Two layers are exposed:
   count of spaces reserved for P+R use) is what tells the two apart, since
   the layer carries no dedicated boolean for it.
 
-Field names were verified live against Bordeaux Métropole's public
-opendatasoft mirror of the same two datasets (``ci_vcub_p``/``st_park_p`` on
-``opendata.bordeaux-metropole.fr``, which needs no key), not against the
-key-gated XtraData endpoint itself: this project has no ``BM_API_TOKEN`` to
-test with. The two publish the same fields, and the layer names above follow
-the exact naming convention already used by SAEIV's own ``SV_*`` layers, so a
-mismatch would show up as an XtraData "unknown layer" style failure, which
-this module already treats as a harmless empty result (see the module
+Layer names and field names were first checked against Bordeaux Métropole's
+public opendatasoft mirror of the same two datasets (``ci_vcub_p``/``st_park_p``
+on ``opendata.bordeaux-metropole.fr``, which needs no key), then confirmed on
+2026-11-05 against the key-gated XtraData endpoint itself with a real
+``BM_API_TOKEN``: both layers answer, and every field read below is present.
+A future rename would still show up as an XtraData "unknown layer" style
+failure, which this module treats as a harmless empty result (see the module
 docstring of :mod:`infotbm_mcp.sources.saeiv` on why nothing here ever
 raises).
 

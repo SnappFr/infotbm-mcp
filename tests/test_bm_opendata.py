@@ -2,8 +2,8 @@
 
 Like ``test_saeiv.py``, no recorded fixture exists for this API, so every
 response here is a small, realistic GeoJSON FeatureCollection built from the
-fields verified live against Bordeaux Métropole's public opendatasoft mirror
-of the same two datasets (see ``bm_opendata.py``'s module docstring). Nothing
+fields verified live against the XtraData layers (see ``bm_opendata.py``'s
+module docstring). Nothing
 ever reaches the real ``data.bordeaux-metropole.fr`` host and no token, real
 or fake, is required for the no-token paths.
 """
