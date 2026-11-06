@@ -43,7 +43,7 @@ jobs:
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # The changelog is committed back to main, so check out the branch
           # rather than the detached tag. The tag is reachable from it because
