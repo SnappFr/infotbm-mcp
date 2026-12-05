@@ -31,9 +31,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/obeone/infotbm-mcp"
-Repository = "https://github.com/obeone/infotbm-mcp"
-Changelog = "https://github.com/obeone/infotbm-mcp/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/SnappFr/infotbm-mcp"
+Repository = "https://github.com/SnappFr/infotbm-mcp"
+Changelog = "https://github.com/SnappFr/infotbm-mcp/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 postgres = ["psycopg[binary]>=3.2"]

@@ -111,7 +111,7 @@ jobs:
         if: github.ref == 'refs/heads/main'
         run: |
           {
-            echo "Source and issues: https://github.com/obeone/infotbm-mcp"
+            echo "Source and issues: https://github.com/SnappFr/infotbm-mcp"
             echo
             cat README.md
           } > "${RUNNER_TEMP}/dockerhub-readme.md"
