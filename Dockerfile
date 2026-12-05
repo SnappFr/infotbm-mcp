@@ -53,7 +53,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # --- Runtime stage --------------------------------------------------------
 FROM python:3.12-slim
 
-LABEL org.opencontainers.image.source="https://github.com/obeone/infotbm-mcp" \
+LABEL org.opencontainers.image.source="https://github.com/SnappFr/infotbm-mcp" \
       org.opencontainers.image.description="MCP server for Bordeaux Métropole public transport (TBM)" \
       org.opencontainers.image.licenses="MIT"
 
