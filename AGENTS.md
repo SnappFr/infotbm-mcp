@@ -105,7 +105,7 @@ are dropped on purpose, so anything a reader should see needs a real type.
 The image is built from the repo root [Dockerfile](Dockerfile) by
 [.github/workflows/docker.yml](.github/workflows/docker.yml), on every push to
 `main` and every `vX.Y.Z` tag, and pushed to **both**
-`docker.io/obeoneorg/infotbm-mcp` and `ghcr.io/obeone/infotbm-mcp`: `latest`
+`docker.io/obeoneorg/infotbm-mcp` and `ghcr.io/snappfr/infotbm-mcp`: `latest`
 follows `main`, and `X.Y.Z` / `X.Y` / `X` follow the tag, the same numbering
 `release.yml` already uses. Two registries, not one, because Docker Hub is
 where most `docker pull`s land by habit and GHCR is where the rest of this
