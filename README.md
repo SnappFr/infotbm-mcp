@@ -39,7 +39,7 @@ Il n'y a pas de paquet sur PyPI : le dépôt se clone, ou l'image Docker se
 lance directement.
 
 ```bash
-git clone https://github.com/obeone/infotbm-mcp.git
+git clone https://github.com/SnappFr/infotbm-mcp.git
 cd infotbm-mcp
 uv sync
 claude mcp add infotbm -- uv --directory "$PWD" run infotbm-mcp
@@ -201,7 +201,7 @@ reprise progressif plutôt qu'un nouveau téléchargement à chaque question.
 ## 📦 Installation
 
 ```bash
-git clone https://github.com/obeone/infotbm-mcp.git
+git clone https://github.com/SnappFr/infotbm-mcp.git
 cd infotbm-mcp
 uv sync
 ```
@@ -265,7 +265,7 @@ docker run -p 8000:8000 -e INFOTBM_HTTP_TOKEN=... -v infotbm-cache:/data obeoneo
 
 `latest` suit `main` ; une version figée suit les tags `vX.Y.Z` du projet et
 existe en trois précisions, `1.2.3`, `1.2` et `1`. La même image est aussi
-publiée sur `ghcr.io/obeone/infotbm-mcp` (mêmes tags), pour qui préfère GHCR à
+publiée sur `ghcr.io/snappfr/infotbm-mcp` (mêmes tags), pour qui préfère GHCR à
 Docker Hub. Pour un client MCP en stdio plutôt qu'en HTTP, la même image
 fonctionne en remplaçant l'entrée du conteneur :
 
