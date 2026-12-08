@@ -20,6 +20,7 @@ géré avec [uv](https://docs.astral.sh/uv/).
 | Fonctionnalité | Description |
 | --- | --- |
 | 🔎 Recherche d'arrêt par nom | Par nom, par code ou par position GPS, aucun identifiant GTFS requis |
+| 🏠 Recherche d'adresse ou de lieu | Une adresse, un musée, un hôpital : les coordonnées et les arrêts autour |
 | 🕐 Départs temps réel | Données SIRI-Lite en direct, fusionnées sur tous les quais d'un arrêt |
 | 📅 Horaires théoriques | Premier et dernier départ pour n'importe quelle date couverte par le flux |
 | 🧭 Recherche de trajet | Horaire théorique, départ ou arrivée souhaitée, zéro à trois correspondances et marche estimée configurable |
@@ -62,7 +63,7 @@ fois.
 
 ## 🔧 Outils
 
-Onze outils MCP, qui conservent une réponse en texte lisible et ajoutent un
+Douze outils MCP, qui conservent une réponse en texte lisible et ajoutent un
 résultat structuré : données, état des sources, dates d'observation et de
 récupération, et motif de repli quand il existe. Une source indisponible
 n'est donc plus confondue avec une réponse vide valide.
@@ -70,6 +71,7 @@ n'est donc plus confondue avec une réponse vide valide.
 | Outil | Paramètres | Description |
 | --- | --- | --- |
 | `find_stop` | `query`, `latitude`, `longitude`, `radius_m`, `limit` | Trouver un arrêt par nom ou par code, ou lister les arrêts proches d'une position ; chaque résultat liste les lignes qui le desservent |
+| `find_place` | `query`, `radius_m`, `limit` | Situer une adresse ou un lieu (« 12 rue Sainte-Catherine », « Cité du Vin ») et lister les arrêts desservis autour ; plusieurs candidats sont proposés en cas d'homonymie |
 | `next_departures` | `stop`, `line`, `direction`, `limit` | Prochains départs temps réel à un arrêt ; quand rien n'est en direct, repli sur un tableau des départs encore à venir (horaire théorique, marqués « scheduled only », avec les retards GTFS-RT connus) ; suivi d'une section « Alerts » compacte quand une perturbation touche cet arrêt |
 | `list_lines` | `mode` | Toutes les lignes, groupées par mode (`tram`, `bus`, `boat`) |
 | `line_stops` | `line`, `direction` | Les arrêts desservis par une ligne, dans l'ordre, sens par sens |
@@ -81,8 +83,9 @@ n'est donc plus confondue avec une réponse vide valide.
 | `park_and_ride` | `near`, `latitude`, `longitude`, `radius_m`, `limit`, `include_paid_parking` | Occupation des parcs relais (P+R) : places libres, capacité, statut ; nécessite `BM_API_TOKEN` |
 | `feed_status` | aucun | Fraîcheur de chaque source et état du cache local |
 
-Commencez par `find_stop` quand l'utilisateur nomme un lieu : les
-identifiants renvoyés sont exactement ce qu'attendent les autres outils. Un
+Commencez par `find_stop` quand l'utilisateur nomme un arrêt, ou par
+`find_place` s'il donne une adresse ou un lieu : les identifiants renvoyés
+sont exactement ce qu'attendent les autres outils. Un
 nom d'arrêt comme « Quinconces » couvre plusieurs quais ; le serveur le
 résout vers le groupe de quais qu'un voyageur a réellement en tête, et les
 interroge tous d'un coup. La résolution tolère accents et casse, donc
@@ -145,8 +148,8 @@ réel, et d'admettre quand les données ne donnent aucun trajet.
 
 ## 📡 Sources de données
 
-Tout vient de Keolis/Mecatran (`bdx.mecatran.com`), officiel et publié sous
-Licence Ouverte :
+Les données du réseau viennent de Keolis/Mecatran (`bdx.mecatran.com`),
+officielles et publiées sous Licence Ouverte :
 
 | Source | Format | Contenu |
 | --- | --- | --- |
@@ -160,6 +163,13 @@ défaut, d'où le zéro configuration. Une bizarrerie à connaître : le même
 identifiant est envoyé en tant que `apiKey` sur les endpoints GTFS et en
 tant que `AccountKey` sur les endpoints SIRI. C'est une vraie incohérence
 entre les deux services, pas un bug d'ici.
+
+`find_place` interroge le
+[géocodeur de la Géoplateforme](https://geoservices.ign.fr/documentation/services/services-geoplateforme/geocodage)
+de l'IGN (`data.geopf.fr`), sans clé. **Le texte recherché, qui peut être une
+adresse personnelle, est donc envoyé à l'IGN.** Le serveur ne l'écrit pas dans
+ses journaux et ne garde la réponse en mémoire que dix minutes. Aucun autre
+outil n'utilise ce service.
 
 Des sources optionnelles, toutes sur la même API XtraData de Bordeaux
 Métropole (`data.bordeaux-metropole.fr`) et gardées par la même clé
@@ -195,6 +205,9 @@ reprise progressif plutôt qu'un nouveau téléchargement à chaque question.
 - Le taux de remplissage des véhicules n'est jamais remonté par le flux.
 - `park_and_ride` distingue P+R et parking payant ordinaire par le champ
   `ta_type`/`np_pr` de `ST_PARK_P`, faute de booléen dédié dans la couche.
+- `find_place` est fiable sur les adresses, moins sur les lieux : « CHU
+  Pellegrin » trouve le parking de l'hôpital. Les distances aux arrêts sont à
+  vol d'oiseau.
 
 ---
 
@@ -397,7 +410,7 @@ donc vert sans rien lancer.
 
 ```mermaid
 flowchart TB
-    User[Client LLM / MCP] --> Server[Serveur FastMCP<br/>11 outils, 5 prompts]
+    User[Client LLM / MCP] --> Server[Serveur FastMCP<br/>12 outils, 5 prompts]
 
     subgraph Resolution
         Server --> Resolve[resolve.py<br/>nom vers groupe de quais]
@@ -409,6 +422,8 @@ flowchart TB
         SIRI[SIRI-Lite 2.0<br/>prochains départs]
     end
 
+    IGN[Géocodeur IGN<br/>data.geopf.fr]
+
     subgraph "Optionnel (BM_API_TOKEN)"
         SAEIV[SAEIV XtraData<br/>data.bordeaux-metropole.fr]
         VCUB[CI_VCUB_P<br/>stations V³]
@@ -419,6 +434,7 @@ flowchart TB
     GTFSStatic -->|import| Cache
     Server --> GTFSRT
     Server --> SIRI
+    Server --> IGN
     Server --> SAEIV
     Server --> VCUB
     Server --> PARK

@@ -756,10 +756,10 @@ class TestToolAnnotations:
     """Every tool is read-only: no tool here writes to any store it touches."""
 
     async def test_every_tool_is_annotated_read_only(self) -> None:
-        """All eleven registered tools advertise the read-only MCP hints."""
+        """All twelve registered tools advertise the read-only MCP hints."""
         async with Client(server.mcp) as client:
             tools = await client.list_tools()
-        assert len(tools) == 11
+        assert len(tools) == 12
         for tool in tools:
             assert tool.annotations is not None, tool.name
             assert tool.annotations.read_only_hint is True, tool.name

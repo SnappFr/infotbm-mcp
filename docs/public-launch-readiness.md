@@ -190,6 +190,8 @@ Still required for a public deployment:
 - [ ] Decide whether to disable XtraData or implement GBFS/anonymous parking
   alternatives. Those alternative adapters have not been implemented here.
 - [ ] Revalidate attribution, licence obligations and update-date presentation.
+- [ ] State in the privacy notice that `find_place` sends what the user typed,
+  possibly a home address, to IGN (`data.geopf.fr`).
 - [ ] Choose public branding and check non-affiliation/trademark requirements.
 - [ ] Measure full-feed performance and deployment-wide upstream traffic.
 

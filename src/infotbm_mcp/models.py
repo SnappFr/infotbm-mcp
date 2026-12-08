@@ -58,8 +58,23 @@ class Stop(BaseModel):
         default_factory=list,
         description=(
             "Short names of the lines serving this stop, in list_lines order. "
-            "Empty when not filled in by the caller (only find_stop does)."
+            "Empty when not filled in by the caller (only find_stop and find_place do)."
         ),
+    )
+
+
+class Place(BaseModel):
+    """An address or a landmark, with the stops around it."""
+
+    name: str = Field(description="Full address, or landmark name followed by its city")
+    kind: str | None = Field(
+        default=None, description="What it is, as IGN names it: 'housenumber', 'musée', 'parking'"
+    )
+    lat: float
+    lon: float
+    score: float = Field(description="Match confidence from the geocoder, between 0 and 1")
+    stops: list[Stop] = Field(
+        default_factory=list, description="Served stops within the search radius, nearest first"
     )
 
 

@@ -145,6 +145,8 @@ SIRI stop monitoring uses 15 seconds; line discovery uses one hour. SIRI
 check-status and SAEIV vehicle retrieval are cached too. GTFS-RT vehicles and
 trip updates use `INFOTBM_VEHICLES_TTL=15`, and alerts use
 `INFOTBM_ALERTS_TTL=30`. Bike and parking success results use 60 seconds.
+Address lookups use ten minutes, in memory only: their keys are what users
+typed, so this cache trades hit rate for not retaining personal data.
 Retrieval caches do not erase observation-age checks.
 
 ## Scheduled journey planning

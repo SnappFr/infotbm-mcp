@@ -19,6 +19,7 @@ from .models import (
     Itinerary,
     Line,
     ParkingLot,
+    Place,
     ScheduledDeparture,
     ServiceAlert,
     Stop,
@@ -263,21 +264,80 @@ def format_stops(stops: list[Stop], query: str | None = None) -> str:
         return f"No stop found for {query!r}." if query else "No stop found."
 
     header = f"{len(stops)} stop(s) found" + (f" for {query!r}" if query else "")
-    rows = []
-    for stop in stops:
-        bits = [f"  {stop.name} (id {stop.id}"]
-        if stop.code:
-            bits.append(f", code {stop.code}")
-        bits.append(")")
-        line = "".join(bits)
-        if stop.is_station:
-            line += " [station]"
-        if stop.distance_m is not None:
-            line += f" - {round(stop.distance_m)} m away"
-        if stop.lines:
-            line += f" - lines {', '.join(stop.lines)}"
-        rows.append(line)
-    return f"{header}\n\n" + "\n".join(rows)
+    return f"{header}\n\n" + "\n".join(_stop_row(stop) for stop in stops)
+
+
+def _stop_row(stop: Stop) -> str:
+    """Render one stop on one indented line.
+
+    Parameters
+    ----------
+    stop : Stop
+        Stop to display.
+
+    Returns
+    -------
+    str
+        Name and identifier, then whichever of the code, station marker,
+        distance and lines are known.
+    """
+    bits = [f"  {stop.name} (id {stop.id}"]
+    if stop.code:
+        bits.append(f", code {stop.code}")
+    bits.append(")")
+    line = "".join(bits)
+    if stop.is_station:
+        line += " [station]"
+    if stop.distance_m is not None:
+        line += f" - {round(stop.distance_m)} m away"
+    if stop.lines:
+        line += f" - lines {', '.join(stop.lines)}"
+    return line
+
+
+def format_places(places: list[Place], query: str, radius_m: int) -> str:
+    """Render address and landmark search results.
+
+    Parameters
+    ----------
+    places : list of Place
+        Candidates, best match first.
+    query : str
+        The search term, echoed in the heading.
+    radius_m : int
+        Radius the stops were searched in, named when there is none.
+
+    Returns
+    -------
+    str
+        One block per place: its position, then the stops around it. Several
+        candidates come with a reminder not to pick one silently, since two
+        places sharing a name can be streets apart. Homonymous stops come with
+        another: the closest one may be a boat pier no tram journey reaches.
+    """
+    if not places:
+        return f"No place found around Bordeaux for {query!r}. Try adding the city name."
+
+    notes = "Distances are straight lines."
+    names = [[stop.name.casefold() for stop in place.stops] for place in places]
+    if any(len(set(group)) < len(group) for group in names):
+        notes += (
+            " Stops sharing a name are separate boarding points: "
+            "give plan_trip the name rather than an id to try them all."
+        )
+
+    header = f"{len(places)} place(s) found for {query!r}"
+    if len(places) > 1:
+        header += ", best match first. Ask which one is meant if it is not obvious."
+    blocks = []
+    for place in places:
+        kind = f" [{place.kind}]" if place.kind else ""
+        title = (
+            f"{place.name}{kind} - {place.lat:.6f}, {place.lon:.6f} - match {place.score:.0%}"
+        )
+        rows = [_stop_row(stop) for stop in place.stops]
+        blocks.append("\n".join([title, *(rows or [f"  No served stop within {radius_m} m."])]))
+    return f"{header}\n\n" + "\n\n".join(blocks) + f"\n\n{notes}"
 
 
 def format_lines(lines: list[Line]) -> str:
