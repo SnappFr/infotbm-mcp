@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from datetime import date as DateType
+from itertools import batched
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
@@ -129,21 +130,26 @@ def served_stations_near(
         filled in, and :attr:`Stop.distance_m` is the distance to the closest
         platform.
     """
-    # A station and its platforms fill several rows, and many rows are
-    # unserved, so far more than `limit` are needed to end up with `limit`.
+    # No limit here: a station and its platforms fill several rows, and any
+    # number of unserved rows can come before the first served one.
     distances: dict[str, float | None] = {}
-    for stop in _find_stops_near(engine, lat, lon, radius_m, limit * 12):
+    for stop in _find_stops_near(engine, lat, lon, radius_m, limit=None):
         distances.setdefault(stop.parent_station or stop.id, stop.distance_m)
-    if not distances:
-        return []
 
-    rows_by_id = {row["stop_id"]: row for row in _fetch_stops_by_id(engine, list(distances))}
-    stations = [
-        _row_to_stop(rows_by_id[stop_id], distance_m=distance)
-        for stop_id, distance in distances.items()
-        if stop_id in rows_by_id
-    ]
-    return [stop for stop in _attach_lines(engine, stations) if stop.lines][:limit]
+    # Looking up lines is the costly part, so go outwards batch by batch and
+    # stop once enough served stations are found.
+    served: list[Stop] = []
+    for batch in batched(distances, limit * 4):
+        rows_by_id = {row["stop_id"]: row for row in _fetch_stops_by_id(engine, batch)}
+        stations = [
+            _row_to_stop(rows_by_id[stop_id], distance_m=distances[stop_id])
+            for stop_id in batch
+            if stop_id in rows_by_id
+        ]
+        served += [stop for stop in _attach_lines(engine, stations) if stop.lines]
+        if len(served) >= limit:
+            break
+    return served[:limit]
 
 
 def _attach_lines(engine: Engine, stops: list[Stop]) -> list[Stop]:
@@ -271,7 +277,7 @@ def _fetch_stops_by_id(engine: Engine, stop_ids: Sequence[str]) -> list[Mapping]
 
 
 def _find_stops_near(
-    engine: Engine, lat: float, lon: float, radius_m: float, limit: int
+    engine: Engine, lat: float, lon: float, radius_m: float, limit: int | None
 ) -> list[Stop]:
     """Find stops within a radius of a point, sorted by distance.
 
@@ -290,8 +296,8 @@ def _find_stops_near(
         Longitude of the search point, in decimal degrees.
     radius_m : float
         Search radius in metres.
-    limit : int
-        Maximum number of stops returned.
+    limit : int or None
+        Maximum number of stops returned, or None for every stop in range.
 
     Returns
     -------

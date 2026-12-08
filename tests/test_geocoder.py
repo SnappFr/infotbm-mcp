@@ -10,11 +10,13 @@ import logging
 
 import httpx
 import pytest
+import sqlalchemy as sa
 from fastmcp import Client
 
 from infotbm_mcp import server, source_quality
 from infotbm_mcp.cache import TTLCache, cache_metrics
 from infotbm_mcp.config import GEOCODER_BASE, Settings
+from infotbm_mcp.db import schema
 from infotbm_mcp.formatting import format_places
 from infotbm_mcp.models import Place, Stop
 from infotbm_mcp.sources import geocoder, gtfs_static
@@ -251,6 +253,21 @@ class TestServedStationsNear:
         """Nothing is lost between the raw rows and the stations, and nothing doubles."""
         stops = gtfs_static.served_stations_near(mini_gtfs_engine, 44.8412, -0.5732, 5000, 10)
         assert len(stops) == len({stop.id for stop in stops}) >= 4
+
+    def test_a_crowd_of_unserved_stops_does_not_hide_a_served_one(self, mini_gtfs_engine) -> None:
+        """Unserved stops are dropped before the limit applies, however many there are."""
+        technical = [
+            {
+                "stop_id": f"TECH{number}", "stop_code": None, "stop_name": "Dépôt",
+                "name_normalized": "depot", "stop_lat": 44.8412, "stop_lon": -0.5732,
+                "location_type": 0, "parent_station": None,
+            }
+            for number in range(100)
+        ]
+        with mini_gtfs_engine.begin() as conn:
+            conn.execute(sa.insert(schema.stops), technical)
+        stops = gtfs_static.served_stations_near(mini_gtfs_engine, 44.8412, -0.5732, 5000, 2)
+        assert [stop.id for stop in stops] == [STATION_ID, GAMBETTA1_ID]
 
 
 class TestFindPlaceTool:
