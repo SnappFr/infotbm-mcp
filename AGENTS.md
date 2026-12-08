@@ -61,9 +61,12 @@ git tag -a v0.3.0 -m "v0.3.0" && git push origin v0.3.0
 
 [.github/workflows/release.yml](.github/workflows/release.yml) takes it from
 there: its one `release` job regenerates `CHANGELOG.md` from the Conventional
-Commits history with `git-cliff`, pushes it back to `main`, and publishes the
-GitHub Release with the section for that one version as its body. There is no
-PyPI package and nothing to publish there. The same tag push also triggers
+Commits history with `git-cliff`, publishes the GitHub Release with the section
+for that one version as its body, then proposes the new `CHANGELOG.md` in a pull
+request from `docs/changelog-vX.Y.Z`, to be merged by hand: the ruleset on `main`
+refuses any direct push. If the repository does not let Actions create pull
+requests, the run pushes the branch and leaves the link to open it as a warning.
+There is no PyPI package and nothing to publish there. The same tag push also triggers
 [.github/workflows/docker.yml](.github/workflows/docker.yml), which builds the
 container image for that tag (see "Docker" below); the two workflows run
 independently, so a release with a Docker build failure still gets its
@@ -76,7 +79,7 @@ with or without the hyphen; `git-cliff`'s `--latest` flag and
 shape.
 
 The workflow still refuses a tag that is not an ancestor of `main`; the
-changelog commit step is itself a no-op when nothing changed, so re-running
+changelog step is itself a no-op when nothing changed, so re-running
 the whole workflow on an existing tag is safe end to end.
 
 Pick the number with SemVer, matched to the Conventional Commits types

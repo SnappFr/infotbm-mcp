@@ -2,10 +2,9 @@
 #
 # `latest` tracks `main`; `X.Y.Z` / `X.Y` / `X` track `vX.Y.Z` tags, mirroring
 # how release.yml numbers a release (see CLAUDE.md's "Docker" convention).
-# Note that release.yml pushes a changelog commit to `main` right after a tag
-# is published, which retriggers this workflow's `latest` build on that same
-# commit's parent code a second time; that is expected and harmless, not a
-# bug to fix.
+# Note that merging the changelog pull request release.yml opens after a tag
+# retriggers this workflow's `latest` build on that same commit's parent code a
+# second time; that is expected and harmless, not a bug to fix.
 name: Docker
 
 on:

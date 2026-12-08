@@ -6,9 +6,10 @@
 #   git tag -a v0.3.0 -m "v0.3.0" && git push origin v0.3.0
 #
 # This workflow regenerates CHANGELOG.md from the Conventional Commits
-# history, pushes it back to main, and publishes the GitHub Release whose body
-# is the section for that one version. There is no PyPI package: the same tag
-# push also triggers docker.yml, which builds and pushes the container image.
+# history, publishes the GitHub Release whose body is the section for that one
+# version, and proposes the new CHANGELOG.md in a pull request, since main only
+# accepts changes that way. There is no PyPI package: the same tag push also
+# triggers docker.yml, which builds and pushes the container image.
 name: Release
 
 on:
@@ -18,6 +19,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 jobs:
   release:
@@ -45,7 +47,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          # The changelog is committed back to main, so check out the branch
+          # The changelog pull request targets main, so check out that branch
           # rather than the detached tag. The tag is reachable from it because
           # it was just pushed on top, which the next step enforces.
           ref: main
@@ -80,20 +82,6 @@ jobs:
           # Left untracked on purpose: the commit step adds CHANGELOG.md alone.
           OUTPUT: RELEASE_NOTES.md
 
-      - name: Commit the changelog
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add CHANGELOG.md
-          # Re-running the workflow on an existing tag regenerates an identical
-          # file; committing nothing must not fail the run.
-          if git diff --staged --quiet; then
-            echo "CHANGELOG.md unchanged, nothing to commit."
-          else
-            git commit -m "docs(changelog): ${{ github.ref_name }}"
-            git push origin HEAD:main
-          fi
-
       - name: Publish the GitHub Release
         uses: softprops/action-gh-release@v3
         with:
@@ -103,3 +91,40 @@ jobs:
           # A tag carrying a pre-release suffix (v1.0.0rc1, v1.0.0-rc1) is
           # flagged as such; the "Check the tag shape" step decided which.
           prerelease: ${{ steps.tag.outputs.prerelease == 'true' }}
+
+      # Last on purpose: a changelog that cannot be proposed must not hold back
+      # the release itself.
+      - name: Propose the changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md
+          # Re-running the workflow on an existing tag can regenerate an identical
+          # file; committing nothing must not fail the run.
+          if git diff --staged --quiet; then
+            echo "CHANGELOG.md unchanged, nothing to propose."
+            exit 0
+          fi
+
+          branch="docs/changelog-$TAG"
+          git switch -c "$branch"
+          git commit -m "docs(changelog): $TAG"
+          # Forced because a re-run rebuilds the branch from the current main.
+          git push --force origin "$branch"
+
+          open_pr=$(gh pr list --head "$branch" --state open --json number --jq '.[].number')
+          if [[ -n "$open_pr" ]]; then
+            echo "Pull request $open_pr is already open and now up to date."
+            exit 0
+          fi
+          # GitHub refuses this unless the repository lets Actions create pull
+          # requests. The branch is pushed either way, so leave a link to finish
+          # by hand.
+          if ! gh pr create --base main --head "$branch" \
+            --title "docs(changelog): $TAG" --body "Changelog for $TAG."; then
+            url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch?expand=1"
+            echo "::warning::Could not open the changelog pull request, open it here: $url"
+          fi
