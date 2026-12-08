@@ -127,12 +127,14 @@ def _attach_lines(engine: Engine, stops: list[Stop]) -> list[Stop]:
 
 
 def _lines_by_stop(engine: Engine, stops: Sequence[Stop]) -> dict[str, list[str]]:
-    """Look up which lines serve each of a set of stops, one query for all of them.
+    """Look up which lines serve each of a set of stops, whatever their number.
 
     A parent station (``location_type == 1``) has no ``stop_times`` rows of
-    its own, so its lines are the union of its child platforms' lines; a
-    single join, matching either a platform's own stop_id or its
-    ``parent_station``, is enough to answer both cases at once.
+    its own, so its lines are the union of its child platforms' lines. The
+    stations are expanded into platforms by a first, cheap query, rather than
+    by an ``OR`` on ``stops.parent_station`` in the main one: that ``OR`` spans
+    two tables, so SQLite cannot use the ``stop_id`` index and reads all two
+    million ``stop_times`` rows (28 s measured, against 0.05 s this way).
 
     Parameters
     ----------
@@ -149,49 +151,44 @@ def _lines_by_stop(engine: Engine, stops: Sequence[Stop]) -> dict[str, list[str]
         numeric order, then alphabetic ones). A stop with no service on file
         is simply absent from the mapping.
     """
-    platform_ids = {stop.id for stop in stops if not stop.is_station}
+    # A platform can have two owners: itself *and* its station, when both are
+    # results (a name search for "Quinconces" matches the station and its
+    # "Quinconces - Quai A/B" platforms at once). Each must see the line.
+    owners_by_platform: dict[str, set[str]] = {
+        stop.id: {stop.id} for stop in stops if not stop.is_station
+    }
     station_ids = {stop.id for stop in stops if stop.is_station}
-    if not platform_ids and not station_ids:
-        return {}
 
-    conditions = []
-    if platform_ids:
-        conditions.append(schema.stop_times.c.stop_id.in_(platform_ids))
-    if station_ids:
-        conditions.append(schema.stops.c.parent_station.in_(station_ids))
-
-    statement = (
-        sa.select(
-            schema.stop_times.c.stop_id,
-            schema.stops.c.parent_station,
-            schema.routes.c.route_id,
-            schema.routes.c.route_short_name,
-        )
-        .select_from(
-            schema.stop_times.join(
-                schema.stops, schema.stops.c.stop_id == schema.stop_times.c.stop_id
-            )
-            .join(schema.trips, schema.trips.c.trip_id == schema.stop_times.c.trip_id)
-            .join(schema.routes, schema.routes.c.route_id == schema.trips.c.route_id)
-        )
-        .where(sa.or_(*conditions))
-        .distinct()
-    )
     with engine.connect() as conn:
+        if station_ids:
+            children = sa.select(schema.stops.c.stop_id, schema.stops.c.parent_station).where(
+                schema.stops.c.parent_station.in_(station_ids)
+            )
+            for stop_id, parent_station in conn.execute(children):
+                owners_by_platform.setdefault(stop_id, set()).add(parent_station)
+        if not owners_by_platform:
+            return {}
+
+        statement = (
+            sa.select(
+                schema.stop_times.c.stop_id,
+                schema.routes.c.route_id,
+                schema.routes.c.route_short_name,
+            )
+            .select_from(
+                schema.stop_times.join(
+                    schema.trips, schema.trips.c.trip_id == schema.stop_times.c.trip_id
+                ).join(schema.routes, schema.routes.c.route_id == schema.trips.c.route_id)
+            )
+            .where(schema.stop_times.c.stop_id.in_(owners_by_platform))
+            .distinct()
+        )
         rows = conn.execute(statement).all()
 
     names_by_owner: dict[str, set[str]] = {}
-    for stop_id, parent_station, route_id, route_short_name in rows:
-        name = route_short_name or route_id
-        # The two attributions are independent, not exclusive: a platform can
-        # be a result in its own right *and* a child of a station that is
-        # also a result (a name search for "Quinconces" matches both the
-        # station and its "Quinconces - Quai A/B" platforms at once), and
-        # each owner must see this line.
-        if stop_id in platform_ids:
-            names_by_owner.setdefault(stop_id, set()).add(name)
-        if parent_station in station_ids:
-            names_by_owner.setdefault(parent_station, set()).add(name)
+    for stop_id, route_id, route_short_name in rows:
+        for owner in owners_by_platform[stop_id]:
+            names_by_owner.setdefault(owner, set()).add(route_short_name or route_id)
 
     return {
         owner: sorted(names, key=_line_sort_key) for owner, names in names_by_owner.items()
