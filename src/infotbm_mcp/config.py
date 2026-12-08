@@ -21,6 +21,7 @@ PUBLIC_MECATRAN_KEY = "opendata-bordeaux-metropole-flux-gtfs-rt"
 
 MECATRAN_BASE = "https://bdx.mecatran.com/utw/ws"
 SAEIV_BASE = "https://data.bordeaux-metropole.fr/geojson/features"
+GEOCODER_BASE = "https://data.geopf.fr/geocodage"
 
 
 def _default_cache_dir() -> Path:

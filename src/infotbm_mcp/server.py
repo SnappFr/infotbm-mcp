@@ -47,6 +47,7 @@ from .formatting import (
     format_line_stops,
     format_lines,
     format_park_and_ride,
+    format_places,
     format_stops,
     format_timetable,
     format_vehicles,
@@ -56,6 +57,7 @@ from .models import (
     Departure,
     FeedHealth,
     FeedStatus,
+    Place,
     ServiceAlert,
     TransportMode,
     VehiclePosition,
@@ -73,7 +75,7 @@ from .service_time import (
     _seconds_into_service_day,
 )
 from .source_quality import QualityList
-from .sources import bm_opendata, gtfs_rt, gtfs_static, planner, saeiv, siri
+from .sources import bm_opendata, geocoder, gtfs_rt, gtfs_static, planner, saeiv, siri
 
 logger = setup_logging()
 
@@ -108,9 +110,10 @@ mcp = FastMCP(
     mask_error_details=True,
     instructions=(
         "Public transport for Bordeaux Métropole (TBM network: tram, bus and "
-        "BatCub boats). Use find_stop first when the user names a place, then "
-        "next_departures for real-time information or timetable for scheduled "
-        "times. All times are Europe/Paris."
+        "BatCub boats). Use find_stop first when the user names a stop, or "
+        "find_place for an address or a landmark, then next_departures for "
+        "real-time information or timetable for scheduled times. All times "
+        "are Europe/Paris."
     ),
 )
 
@@ -242,8 +245,8 @@ def _annotations(title: str) -> ToolAnnotations:
     ``readOnlyHint``/``destructiveHint``/``idempotentHint`` are the same for
     every tool and only ``title`` varies. ``openWorldHint`` is fixed ``True``
     too: the real-time tools (next_departures, vehicle_positions,
-    service_alerts, feed_status, bike_stations, park_and_ride) call live
-    upstream feeds directly, and the GTFS-backed ones (find_stop, list_lines,
+    service_alerts, feed_status, bike_stations, park_and_ride) and find_place
+    call live upstream services directly, and the GTFS-backed ones (find_stop, list_lines,
     line_stops, timetable, plan_trip) go through :func:`get_engine`, which can itself
     trigger a fresh HTTP download of the static feed from Mecatran. Every
     tool can therefore reach outside this process, so none is a closed-world
@@ -305,6 +308,26 @@ def _unknown_line(line: str) -> str:
         line so the wording cannot drift between them.
     """
     return f"No line matches {line!r}. Try list_lines to see what exists."
+
+
+def _unknown_stop(reference: str) -> str:
+    """Return the guidance given when a stop reference matches nothing.
+
+    Parameters
+    ----------
+    reference : str
+        The stop reference the caller gave.
+
+    Returns
+    -------
+    str
+        One sentence pointing at the two lookup tools, shared by every tool
+        taking a stop so the wording cannot drift between them.
+    """
+    return (
+        f"No stop matches {reference!r}. Try find_stop to look it up, "
+        "or find_place for an address or a landmark."
+    )
 
 
 def get_settings() -> Settings:
@@ -839,8 +862,9 @@ async def find_stop(
 ) -> str:
     """Find a stop by name or code, or list the stops near a position.
 
-    Start here when the user names a place: the identifiers this returns are
-    what every other tool expects.
+    Start here when the user names a stop: the identifiers this returns are
+    what every other tool expects. For an address or a landmark, use
+    find_place instead.
     """
     if not query and (latitude is None or longitude is None):
         return "Provide either a query, or both latitude and longitude."
@@ -849,6 +873,61 @@ async def find_stop(
         gtfs_static.find_stops, engine, query, latitude, longitude, radius_m, limit
     )
     return _result(format_stops(stops, query=query), stops)
+
+
+# Enough to offer a choice of lines without drowning the answer.
+_STOPS_PER_PLACE = 8
+
+
+@mcp.tool(output_schema=None, annotations=_annotations("Find place"))
+@measured
+async def find_place(
+    query: Annotated[
+        str,
+        Field(
+            min_length=geocoder.MIN_QUERY_LENGTH,
+            max_length=geocoder.MAX_QUERY_LENGTH,
+            description=(
+                "Address or landmark, e.g. '12 rue Sainte-Catherine, Bordeaux' or 'Cité du Vin'"
+            ),
+        ),
+    ],
+    radius_m: Annotated[
+        int, Field(description="Radius to list stops in, in metres", ge=50, le=5000)
+    ] = 800,
+    limit: Annotated[int, Field(description="Maximum places listed", ge=1, le=10)] = 3,
+) -> str:
+    """Locate an address or a landmark, and list the stops around it.
+
+    Use this when the user names somewhere that is not a stop. Pass a returned
+    stop name or id to plan_trip or next_departures, or the coordinates to
+    bike_stations or park_and_ride. The query is sent to IGN, the French
+    mapping agency, so leave out anything that is not part of the place.
+    """
+    wanted = geocoder.normalize_query(query)
+    if len(wanted) < geocoder.MIN_QUERY_LENGTH:
+        return f"Give at least {geocoder.MIN_QUERY_LENGTH} letters or digits to search for."
+    try:
+        found = await geocoder.search(get_settings(), wanted)
+    except geocoder.GeocoderError as exc:
+        return _result(
+            "Address lookup is unavailable. find_stop still works with a stop name.",
+            sources=[exc.quality],
+        )
+
+    engine = await get_engine() if found else None
+
+    def with_stops() -> list[Place]:
+        """Attach nearby stops to copies: the originals belong to the cache."""
+        return [
+            place.model_copy(update={"stops": gtfs_static.served_stations_near(
+                engine, place.lat, place.lon, radius_m, _STOPS_PER_PLACE
+            )})
+            for place in found[:limit]
+        ]
+
+    places = await asyncio.to_thread(with_stops)
+    return _result(format_places(places, query, radius_m), places, sources=[found.quality])
 
 
 @mcp.tool(output_schema=None, annotations=_annotations("Next departures"))
@@ -878,7 +957,7 @@ async def next_departures(
     """
     group = await _resolve_group(stop)
     if group is None:
-        return f"No stop matches {stop!r}. Try find_stop to look it up."
+        return _unknown_stop(stop)
 
     settings = get_settings()
     by_id, by_name = await _modes()
@@ -1077,7 +1156,7 @@ async def timetable(
     """
     group = await _resolve_group(stop)
     if group is None:
-        return f"No stop matches {stop!r}. Try find_stop to look it up."
+        return _unknown_stop(stop)
 
     try:
         day = (
@@ -1179,10 +1258,10 @@ async def plan_trip(
         return _result("Choose departure_time or arrival_time, not both.", status="invalid_input")
     origin_group = await _resolve_group(origin)
     if origin_group is None:
-        return f"No stop matches {origin!r}. Try find_stop to look it up."
+        return _unknown_stop(origin)
     destination_group = await _resolve_group(destination)
     if destination_group is None:
-        return f"No stop matches {destination!r}. Try find_stop to look it up."
+        return _unknown_stop(destination)
     if set(origin_group.ids) & set(destination_group.ids):
         return f"{origin!r} and {destination!r} resolve to the same stop."
 
@@ -1352,10 +1431,10 @@ async def vehicle_positions(
 
 
 async def _resolve_position(near: str) -> tuple[float, float] | str:
-    """Turn a stop or place name into coordinates, or an explanation why not.
+    """Turn a stop name into coordinates, or an explanation why not.
 
     Shared by :func:`bike_stations` and :func:`park_and_ride`, both of which
-    accept a `near` place name the same way `vehicle_positions` accepts
+    accept a `near` stop name the same way `vehicle_positions` accepts
     `near_stop`.
 
     Parameters
@@ -1372,7 +1451,7 @@ async def _resolve_position(near: str) -> tuple[float, float] | str:
     """
     group = await _resolve_group(near)
     if group is None:
-        return f"No stop matches {near!r}. Try find_stop to look it up."
+        return _unknown_stop(near)
     anchor = next((s for s in group.stops if s.lat is not None and s.lon is not None), None)
     if anchor is None:
         return f"No stop with a known position matches {near!r}."
@@ -1390,7 +1469,7 @@ _BM_OPENDATA_DISABLED_MESSAGE = (
 async def bike_stations(
     near: Annotated[
         str | None,
-        Field(max_length=256, description="Stop or place name to search around, e.g. 'Quinconces'"),
+        Field(max_length=256, description="Stop name to search around, e.g. 'Quinconces'"),
     ] = None,
     latitude: Annotated[
         float | None, Field(ge=-90, le=90, description="Latitude to search around")
@@ -1433,7 +1512,7 @@ async def bike_stations(
 async def park_and_ride(
     near: Annotated[
         str | None,
-        Field(max_length=256, description="Stop or place name to search around, e.g. 'Quinconces'"),
+        Field(max_length=256, description="Stop name to search around, e.g. 'Quinconces'"),
     ] = None,
     latitude: Annotated[
         float | None, Field(ge=-90, le=90, description="Latitude to search around")
@@ -1518,7 +1597,7 @@ async def service_alerts(
     if stop:
         group = await _resolve_group(stop)
         if group is None:
-            return f"No stop matches {stop!r}. Try find_stop to look it up."
+            return _unknown_stop(stop)
         engine = await get_engine()
         route_ids = await asyncio.to_thread(gtfs_static.routes_serving_stops, engine, group.ids)
         alerts = _filter_alerts_by_stop(alerts, group, route_ids)

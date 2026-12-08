@@ -440,6 +440,14 @@ calendar. Arrival-by never rolls a missed deadline forward to tomorrow.
   dedicated boolean. A 60 s `TTLCache` entry, separate from SAEIV's, bounds
   the request rate. Public tools retain unavailable quality on failure instead
   of formatting a failed request as a genuine absence of bikes or parking.
+- **A `find_place` query is personal data.** It can be a home address and it
+  leaves for IGN's geocoder (`sources/geocoder.py`), so it must never reach a
+  log line, an error message, a source name or a metric. That service searches
+  all of France whatever the position bias, hence the local 30 km filter.
+- **Never `OR` a `stop_times` filter with one on a joined table.** SQLite then
+  drops the `stop_id` index and reads all two million rows: listing lines for
+  stations took 28 s that way. Expand stations into platforms first, as
+  `gtfs_static._lines_by_stop()` does.
 - **The shared HTTP client is one per event loop, and the timeout is per
   request.** `cache.get_shared_client()` hands every source module one
   `httpx.AsyncClient`, keyed on the running loop (so pytest-asyncio's

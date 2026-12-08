@@ -99,10 +99,57 @@ def find_stops(
     raise ValueError("find_stops requires either 'query' or both 'lat' and 'lon'")
 
 
+def served_stations_near(
+    engine: Engine, lat: float, lon: float, radius_m: float, limit: int
+) -> list[Stop]:
+    """List the places where a passenger can actually board around a point.
+
+    Unlike :func:`find_stops`, platforms are folded into their parent station
+    and stops without any service are dropped. A platform id would make
+    ``plan_trip`` ignore the platforms facing it, and the feed is full of
+    unserved technical stops that would otherwise rank first.
+
+    Parameters
+    ----------
+    engine : sqlalchemy.engine.Engine
+        Database holding the imported GTFS cache.
+    lat : float
+        Latitude of the search point, in decimal degrees (WGS84).
+    lon : float
+        Longitude of the search point, in decimal degrees (WGS84).
+    radius_m : float
+        Search radius in metres.
+    limit : int
+        Maximum number of stations returned.
+
+    Returns
+    -------
+    list[Stop]
+        Stations, or standalone stops, nearest first. :attr:`Stop.lines` is
+        filled in, and :attr:`Stop.distance_m` is the distance to the closest
+        platform.
+    """
+    # A station and its platforms fill several rows, and many rows are
+    # unserved, so far more than `limit` are needed to end up with `limit`.
+    distances: dict[str, float | None] = {}
+    for stop in _find_stops_near(engine, lat, lon, radius_m, limit * 12):
+        distances.setdefault(stop.parent_station or stop.id, stop.distance_m)
+    if not distances:
+        return []
+
+    rows_by_id = {row["stop_id"]: row for row in _fetch_stops_by_id(engine, list(distances))}
+    stations = [
+        _row_to_stop(rows_by_id[stop_id], distance_m=distance)
+        for stop_id, distance in distances.items()
+        if stop_id in rows_by_id
+    ]
+    return [stop for stop in _attach_lines(engine, stations) if stop.lines][:limit]
+
+
 def _attach_lines(engine: Engine, stops: list[Stop]) -> list[Stop]:
     """Fill in :attr:`Stop.lines` for a batch of search results, in place.
 
-    One extra query serves the whole batch, whatever its size: eleven
+    One lookup serves the whole batch, whatever its size: eleven
     "Quinconces" rows the model cannot otherwise tell apart is exactly the
     problem this exists to fix, and a per-stop query would multiply with the
     result count instead of staying constant.
