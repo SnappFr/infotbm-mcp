@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import date
 
 import pytest
+import sqlalchemy as sa
 
 from infotbm_mcp.db.search import search_stops_by_name
 from infotbm_mcp.models import TransportMode
@@ -271,3 +272,36 @@ class TestFindStopsLines:
         expected_order = search_stops_by_name(mini_gtfs_engine, "Quinconces")
         found = gtfs_static.find_stops(mini_gtfs_engine, query="Quinconces")
         assert [s.id for s in found] == expected_order
+
+
+class TestLinesLookupCost:
+    """Attaching lines must stay an index lookup on the two-million-row table."""
+
+    def test_stations_do_not_trigger_a_full_scan(self, mini_gtfs_engine) -> None:
+        """Mixing stations and platforms once took 28 s on the real feed.
+
+        An ``OR`` across two joined tables leaves SQLite no index to start
+        from, so it walked every stop_times row.
+        """
+        stops = gtfs_static.find_stops(mini_gtfs_engine, lat=44.8412, lon=-0.5732, radius_m=200)
+        assert {stop.is_station for stop in stops} == {True, False}
+        statements = []
+
+        def record(conn, cursor, statement, parameters, context, executemany) -> None:
+            """Keep each query with its bound values, to be explained afterwards."""
+            statements.append((statement, parameters))
+
+        sa.event.listen(mini_gtfs_engine, "before_cursor_execute", record)
+        try:
+            gtfs_static._lines_by_stop(mini_gtfs_engine, stops)
+        finally:
+            sa.event.remove(mini_gtfs_engine, "before_cursor_execute", record)
+
+        with mini_gtfs_engine.connect() as conn:
+            plan = [
+                row[-1]
+                for statement, parameters in statements
+                for row in conn.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters)
+            ]
+        assert any(step.startswith("SEARCH stop_times") for step in plan), plan
+        assert not [s for s in plan if s.startswith(("SCAN stop_times", "SCAN trips"))], plan
